@@ -295,10 +295,12 @@ id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut
 | `400 PAY_AMOUNT_OUT_OF_RANGE`                                 | Quote and create: no provider serves this `amount` (message carries the bounds) |
 | `400 PAY_LOW_AMOUNT`                                          | Quote and create: `amount` is within range but its payout, after fees, rounds to `0` |
 | `503 PAY_FAILED_QUOTE`                                        | Quote, create and payer confirm: no provider could quote right now; retry later |
+| `503 EXT_503_SERVICE_UNAVAILABLE`                             | Payer confirm: your business identity could not be read from the verification provider (timeout or outage). Nothing is created and the payment stays confirmable, so the payer can retry (for 30 s after a failure the 503 comes back without a new attempt) |
 | `400 PAY_COUNTRY_NOT_SUPPORTED`                               | `country`/`fiat` maps to no supported corridor                                                                                                                                                                                                                                                                                                                      |
 | `409 DB_409_DUPLICATE_ENTRY`                                  | `reference` already belongs to a live or settled payment                                                                                                                                                                                                                                                                                                            |
 | `401 AUTH_401_INVALID_SIGNATURE` / `AUTH_401_INVALID_API_KEY` | Bad/missing signature, key, or stale timestamp (see the Content-Type note above)                                                                                                                                                                                                                                                                                    |
 | `403 PAY_UNAUTHORIZED_ACCESS`                                 | Tenant valid but has no merchant user                                                                                                                                                                                                                                                                                                                               |
+| `403 GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED`         | Create: your tenant has not passed KYB / KYC; nothing is created. Payer confirm: your tenant has no approved KYB; nothing is created and the payment stays confirmable once the KYB is approved |
 | `404 PAY_404_NOT_FOUND`                                       | Payment unknown, or not owned by the caller's tenant — existence is not disclosed                                                                                                                                                                                                                                                                                   |
 
 #### Notes
@@ -309,4 +311,4 @@ id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut
 * **Quotes are indicative.** The provider and price are fixed when the payment is created, not when you quote — see How quotes work.
 * **`amount` is always in the payer's `fiat`.** On create and on reads, `amount` is denominated in `currencyIn` (the fiat); `currencyOut` is your settlement token.
 
-_Updated: 5 October 2026_
+_Updated: 28 November 2026_

@@ -308,6 +308,7 @@ app.post('/blinx/webhooks', express.raw({ type: 'application/json' }), (req, res
 | 409    | `DB_409_DUPLICATE_ENTRY`       | `reference` already used by a live or settled transfer                                 |
 | 409    | `PAY_409_NO_SETTLEMENT_ASSET`  | Your vault has no active address to settle to                                          |
 | 503    | `PAY_FAILED_QUOTE`             | No provider can quote right now — retry later                                          |
+| 503    | `EXT_503_SERVICE_UNAVAILABLE`  | Your business identity could not be read from the verification provider (timeout or outage). Nothing is created; retry with the same body (for 30 s after a failure the 503 comes back without a new attempt) |
 
 #### Notes
 

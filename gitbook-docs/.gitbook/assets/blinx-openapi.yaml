@@ -226,7 +226,22 @@ paths:
         "401":
           $ref: '#/components/responses/Unauthorized'
         "403":
-          $ref: '#/components/responses/Forbidden'
+          description: >
+            The tenant has not passed KYB (`GATE_403_KYB_REQUIRED`) or KYC
+            (`GATE_403_KYC_REQUIRED`), or has no merchant user
+            (`PAY_UNAUTHORIZED_ACCESS`). Nothing is created. The payer's
+            confirm of an existing payment link is refused with the same
+            `GATE_403_KYB_REQUIRED` while the tenant has no approved KYB; the
+            link stays confirmable once the KYB is approved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: GATE_403_KYB_REQUIRED
+                  message: KYB verification required
+                  status: 403
         "409":
           $ref: '#/components/responses/DuplicateReference'
         "503":
@@ -908,7 +923,21 @@ paths:
                       value: inv-0001
                       message: reference already exists
         "503":
-          $ref: '#/components/responses/QuoteUnavailable'
+          description: >
+            No provider can quote (`PAY_FAILED_QUOTE`), or
+            `EXT_503_SERVICE_UNAVAILABLE`: your business identity could not be read
+            from the verification provider (timeout or outage). Nothing is
+            created. Retry with the same body; for 30 seconds after such a
+            failure the same 503 is answered without a new attempt.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: EXT_503_SERVICE_UNAVAILABLE
+                  message: Service unavailable
+                  status: 503
 
   /api/merchant/receive/{id}:
     parameters:
@@ -1167,7 +1196,11 @@ paths:
           description: >
             The vault balance could not be obtained
             (`PAY_503_VAULT_PROVIDER_UNAVAILABLE`), or no provider can quote
-            (`PAY_FAILED_QUOTE`); retry later.
+            (`PAY_FAILED_QUOTE`); retry later. Or
+            `EXT_503_SERVICE_UNAVAILABLE`: your business identity could not be read
+            from the verification provider (timeout or outage). Nothing is
+            created. Retry with the same body; for 30 seconds after such a
+            failure the same 503 is answered without a new attempt.
           content:
             application/json:
               schema:
