@@ -294,6 +294,7 @@ Register a webhook once for `PAYMENT_UPDATE`: every status change of your paymen
 | 409    | `DB_409_DUPLICATE_ENTRY`            | `reference` already used by a live or settled transfer                                 |
 | 503    | `PAY_503_VAULT_PROVIDER_UNAVAILABLE` | Your balance could not be read right now — retry later                                |
 | 503    | `PAY_FAILED_QUOTE`                  | No provider can quote right now — retry later                                          |
+| 503    | `EXT_503_SERVICE_UNAVAILABLE`       | Your business identity could not be read from the verification provider (timeout or outage). Nothing is created; retry with the same body (for 30 s after a failure the 503 comes back without a new attempt) |
 
 #### Notes
 
