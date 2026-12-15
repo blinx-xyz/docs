@@ -2,6 +2,8 @@
 
 * [Blinx Merchant API Documentation](README.md)
 * [Set up the sandbox](set-up-the-sandbox.md)
+* [Webhooks](webhooks.md)
+* [Rate limits](rate-limits.md)
 
 ## Recipes
 

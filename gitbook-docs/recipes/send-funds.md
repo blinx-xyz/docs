@@ -51,6 +51,8 @@ All endpoints are under `/api/merchant` and require the standard apiKey + apiSec
 | `GET /api/merchant/send/{id}`                    | Get one send, in any status                                     |
 | `GET /api/merchant/send/{id}/status`             | Get only its `status` (lightweight polling)                     |
 | `POST /api/merchant/webhooks`                    | Register a webhook for `PAYMENT_UPDATE` status changes          |
+| `GET /api/merchant/webhooks/events`              | List webhook events and their delivery status                   |
+| `POST /api/merchant/webhooks/events/{eventId}/resend` | Resend one event                                           |
 
 #### Before you start
 
@@ -279,7 +281,7 @@ curl "$BLINX_BASE_URL/api/merchant/send/628f5d94-47d8-4538-9049-ca1107ddef85/sta
 
 **…or get the status pushed (webhook)**
 
-Register a webhook once for `PAYMENT_UPDATE`: every status change of your payments, receives and sends is POSTed to it. See [Receive Funds](receive-funds.md), step 6 ("…or get the status pushed"), for the registration and how to verify the `X-Blinx-Signature`.
+Register a webhook once for `PAYMENT_UPDATE`: every status change of your payments, receives and sends is POSTed to it. See [Receive Funds](receive-funds.md), step 6 ("…or get the status pushed"), for the registration, and [How webhook delivery works](../webhooks.md#how-webhook-delivery-works) for verifying the `X-Blinx-Signature` and deduping on `eventId`. A failed send carries a `failureCode` ([Failure codes](create-a-payment.md#failure-codes)).
 
 #### Errors
 

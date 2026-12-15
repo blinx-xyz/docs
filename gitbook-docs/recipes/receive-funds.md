@@ -51,6 +51,8 @@ All endpoints are under `/api/merchant` and require the standard apiKey + apiSec
 | `GET /api/merchant/receive/{id}`         | Get one receive, in any status                                   |
 | `GET /api/merchant/receive/{id}/status`  | Get only its `status` (lightweight polling)                      |
 | `POST /api/merchant/webhooks`            | Register a webhook for `PAYMENT_UPDATE` status changes           |
+| `GET /api/merchant/webhooks/events`      | List webhook events and their delivery status                    |
+| `POST /api/merchant/webhooks/events/{eventId}/resend` | Resend one event                                    |
 
 #### Before you start
 
@@ -274,27 +276,7 @@ await blinx('POST', '/api/merchant/webhooks', {
 });
 ```
 
-Each delivery is `{ topic, tenantId, data }`, signed with your **apiSecret** in `X-Blinx-Signature: t=<timestamp>,v1=<hex HMAC-SHA256 of "<timestamp>.<raw body>">`. Verify it, then answer **`202 Accepted`** — any other status counts as undelivered:
-
-```js
-const express = require('express');
-const { createHmac, timingSafeEqual } = require('crypto');
-
-const app = express();
-app.post('/blinx/webhooks', express.raw({ type: 'application/json' }), (req, res) => {
-  const header = req.get('X-Blinx-Signature') ?? '';
-  const { t, v1 } = Object.fromEntries(header.split(',').map((kv) => kv.split('=')));
-  const expected = createHmac('sha256', process.env.BLINX_API_SECRET)
-    .update(`${t}.${req.body.toString('utf8')}`)
-    .digest('hex');
-  if (!v1 || v1.length !== expected.length || !timingSafeEqual(Buffer.from(v1), Buffer.from(expected))) {
-    return res.sendStatus(401);
-  }
-  const event = JSON.parse(req.body.toString('utf8'));   // { topic, tenantId, data }
-  // event.data carries the receive's id and status — update your records, then:
-  res.sendStatus(202);
-});
-```
+Each delivery is signed with your **apiSecret** and carries an `eventId`. Verify the signature, answer any 2xx, and dedupe on `eventId`, as described in [How webhook delivery works](../webhooks.md#how-webhook-delivery-works).
 
 #### Errors
 

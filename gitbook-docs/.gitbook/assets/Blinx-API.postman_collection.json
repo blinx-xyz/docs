@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "7d4370b4-375e-443f-b330-ac9d792bd956",
-    "name": "Blinx API Copy",
-    "description": "Blinx API (signed requests). Set api_key and api_secret; the collection pre-request script signs every request (x-api-key, x-timestamp, x-signature). See docs/postman-pre-request.md.",
+    "name": "Blinx API",
+    "description": "Blinx API (signed requests). Set api_key and api_secret; the collection pre-request script signs every request (x-api-key, x-timestamp, x-signature). See docs/postman-pre-request.md. Rate limit: every authenticated request counts against a per-tenant limit of 100 a minute, shared by all your API keys. Each response carries RateLimit-Policy (100;w=60), RateLimit-Limit, RateLimit-Remaining and RateLimit-Reset (seconds until the window resets). Over the limit the answer is 429 SYS_429_RATE_LIMITED with a Retry-After header (seconds); nothing is processed, so retry after Retry-After. The public GET /api/merchant/payments/limits/:country and authentication failures carry no rate-limit headers. A 429 without the JSON body can also come from the per-IP limit of 100 a minute: on any 429, wait Retry-After seconds when present, otherwise back off exponentially.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "_exporter_id": "386887"
   },
@@ -100,7 +100,7 @@
                 "payments"
               ]
             },
-            "description": "List the tenant's payments. Optional ?senderId=<recipient id> narrows to one payer."
+            "description": "List the tenant's payments. Optional ?senderId=<recipient id> narrows to one payer. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
           },
           "response": []
         },
@@ -143,7 +143,7 @@
                 }
               ]
             },
-            "description": "Same list as CSV (attachment payments.csv)."
+            "description": "Same list as CSV (attachment payments.csv). `failureCode` is always the last column."
           },
           "response": []
         },
@@ -181,7 +181,7 @@
                 "{{payment_id}}"
               ]
             },
-            "description": "One payment of the tenant."
+            "description": "One payment of the tenant. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
           },
           "response": []
         },
@@ -561,7 +561,7 @@
                 "{{receive_id}}"
               ]
             },
-            "description": "One receive of the tenant (type topup), in any status. 404 for any other id."
+            "description": "One receive of the tenant (type topup), in any status. 404 for any other id. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
           },
           "response": []
         },
@@ -863,7 +863,7 @@
                 "{{send_id}}"
               ]
             },
-            "description": "The send, in any status: amounts, receiver (payerName), reference, timestamps."
+            "description": "The send, in any status: amounts, receiver (payerName), reference, timestamps. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
           },
           "response": []
         },
@@ -1031,7 +1031,7 @@
                 "webhooks"
               ]
             },
-            "description": "Register an https endpoint for topics (PAYMENT_UPDATE covers payment and receive status changes). The post-response script stores {{webhook_id}}."
+            "description": "Subscribe an https endpoint to webhook topics. PAYMENT_UPDATE covers payments, receives and sends; TRANSFER_UPDATE covers vault transfers. A missing uri or an empty or invalid topics list is 400 WEBHOOK_400_INVALID_DATA. The answer is 201 with the webhook object ({id, uri, topics, active, disabledReason, disabledAt, ...}), not wrapped in data. Deliveries are signed with the tenant's API secret; no per-webhook secret is issued. The post-response script stores the webhook id in {{webhook_id}}."
           },
           "response": []
         },
@@ -1051,7 +1051,7 @@
                 "webhooks"
               ]
             },
-            "description": "The tenant's webhook subscriptions."
+            "description": "The tenant's webhook subscriptions, as a bare array (not wrapped in data). Each item carries disabledReason (repeated_failures when the webhook was disabled automatically, otherwise null) and disabledAt (the ISO 8601 time of that disable, otherwise null)."
           },
           "response": []
         },
@@ -1086,12 +1086,548 @@
                 "{{webhook_id}}"
               ]
             },
-            "description": "Change a subscription's topics and/or active flag (the uri is immutable)."
+            "description": "Change the topics and/or the active flag of a webhook; the uri is immutable. {\"active\": true} re-enables an auto-disabled webhook and clears disabledReason and disabledAt. The answer is 200 with the webhook object, not wrapped in data. An unknown id or another tenant's id answers 404 WEBHOOK_404_NOT_FOUND."
           },
           "response": []
+        },
+        {
+          "name": "list webhook events",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{sandbox_url}}/api/merchant/webhooks/events?limit=50",
+              "host": [
+                "{{sandbox_url}}"
+              ],
+              "path": [
+                "api",
+                "merchant",
+                "webhooks",
+                "events"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "50"
+                },
+                {
+                  "key": "status",
+                  "value": "failed",
+                  "disabled": true
+                },
+                {
+                  "key": "paymentId",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "cursor",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "The tenant's webhook events, newest first: {data: {items, nextCursor}}. Each item is {id, eventId, topic, occurredAt, paymentId, deliveries: [{webhookId, status, tries, lastAttemptAt, errorClass}]}; it carries no body and no webhook URI. Filters (enable them in Params; single values, combined with AND): status (pending, delivered, failed or cancelled: events with at least one delivery in that status), paymentId (a UUID; another tenant's id gives an empty page), from/to (ISO 8601 with an explicit zone, inclusive on occurredAt), limit (1-200, default 50) and cursor. Paging is keyset on id: pass nextCursor back as cursor; it is null on the last page. A bad filter answers 400 WEBHOOK_400_INVALID_DATA listing every bad field. errorClass is null or a coarse class such as timeout, dns, connect, tls, blocked_address, invalid_url, network, redirect, http_4xx, http_5xx, http_other or endpoint_inactive; treat any other value as generic. The post-response script stores the first item's eventId in {{event_id}}."
+          },
+          "response": [
+            {
+              "name": "200 page",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events?limit=50",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events"
+                  ],
+                  "query": [
+                    {
+                      "key": "limit",
+                      "value": "50"
+                    },
+                    {
+                      "key": "status",
+                      "value": "failed",
+                      "disabled": true
+                    },
+                    {
+                      "key": "paymentId",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "from",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "to",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "cursor",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"data\": {\n    \"items\": [\n      {\n        \"id\": \"1042\",\n        \"eventId\": \"0b6c8d1e-3f2a-4c5b-9d7e-1a2b3c4d5e6f\",\n        \"topic\": \"PAYMENT_UPDATE\",\n        \"occurredAt\": \"2026-12-15T09:30:12.345Z\",\n        \"paymentId\": \"a0cf3e84-be3f-468c-84a8-45dd62ada6ee\",\n        \"deliveries\": [\n          {\n            \"webhookId\": \"7e9a1c3d-5b2f-4e6a-8c0d-2f4b6d8e0a1c\",\n            \"status\": \"failed\",\n            \"tries\": 10,\n            \"lastAttemptAt\": \"2026-12-17T07:51:40.118Z\",\n            \"errorClass\": \"http_5xx\"\n          }\n        ]\n      }\n    ],\n    \"nextCursor\": null\n  }\n}"
+            },
+            {
+              "name": "200 empty page",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events?limit=50",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events"
+                  ],
+                  "query": [
+                    {
+                      "key": "limit",
+                      "value": "50"
+                    },
+                    {
+                      "key": "status",
+                      "value": "failed",
+                      "disabled": true
+                    },
+                    {
+                      "key": "paymentId",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "from",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "to",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "cursor",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"data\": {\n    \"items\": [],\n    \"nextCursor\": null\n  }\n}"
+            },
+            {
+              "name": "400 bad filter",
+              "originalRequest": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events?limit=50",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events"
+                  ],
+                  "query": [
+                    {
+                      "key": "limit",
+                      "value": "50"
+                    },
+                    {
+                      "key": "status",
+                      "value": "failed",
+                      "disabled": true
+                    },
+                    {
+                      "key": "paymentId",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "from",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "to",
+                      "value": "",
+                      "disabled": true
+                    },
+                    {
+                      "key": "cursor",
+                      "value": "",
+                      "disabled": true
+                    }
+                  ]
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"WEBHOOK_400_INVALID_DATA\",\n    \"message\": \"Invalid webhook data\",\n    \"status\": 400,\n    \"errors\": [\n      {\n        \"field\": \"status\",\n        \"message\": \"must be one of pending, delivered, failed, cancelled\",\n        \"value\": \"done\"\n      }\n    ]\n  }\n}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "// Stores the first event's eventId for the resend webhook event request.",
+                  "try {",
+                  "  const body = pm.response.json();",
+                  "  const items = body && body.data && Array.isArray(body.data.items) ? body.data.items : [];",
+                  "  if (items.length > 0 && items[0].eventId) {",
+                  "    pm.collectionVariables.set(\"event_id\", items[0].eventId);",
+                  "    console.log('event_id:', items[0].eventId);",
+                  "  }",
+                  "} catch (e) {",
+                  "  console.log('Response is not JSON:', e.message);",
+                  "}",
+                  ""
+                ],
+                "type": "text/javascript",
+                "packages": {},
+                "requests": {}
+              }
+            }
+          ]
+        },
+        {
+          "name": "resend webhook event",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sandbox_url}}/api/merchant/webhooks/events/{{event_id}}/resend",
+              "host": [
+                "{{sandbox_url}}"
+              ],
+              "path": [
+                "api",
+                "merchant",
+                "webhooks",
+                "events",
+                "{{event_id}}",
+                "resend"
+              ]
+            },
+            "description": "Resend one event; the path id is the public eventId and no body is read. It re-queues the event's delivered, failed or cancelled deliveries on the tenant's active webhooks (a fresh round of 10 attempts) and starts an immediate attempt, with the same bytes, eventId and occurredAt; X-Blinx-Delivery-Attempt keeps counting. A still-pending delivery is left to its retries. Answers: 202 {data: {eventId, requeued}}, with requeued 0 when every delivery is still pending; 404 WEBHOOK_404_EVENT_NOT_FOUND for a non-UUID, unknown, purged or other tenant's id; 409 WEBHOOK_409_NO_ACTIVE_ENDPOINT when nothing could be re-queued and no active delivery is pending; 429 SYS_429_RATE_LIMITED past 60 a minute per tenant (a limit shared with resend failed webhook events); each call also counts against the 100-a-minute merchant limit. To re-queue every failed delivery at once, use resend failed webhook events."
+          },
+          "response": [
+            {
+              "name": "202 requeued",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events/{{event_id}}/resend",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events",
+                    "{{event_id}}",
+                    "resend"
+                  ]
+                }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"data\": {\n    \"eventId\": \"0b6c8d1e-3f2a-4c5b-9d7e-1a2b3c4d5e6f\",\n    \"requeued\": 1\n  }\n}"
+            },
+            {
+              "name": "404 unknown event",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events/{{event_id}}/resend",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events",
+                    "{{event_id}}",
+                    "resend"
+                  ]
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"WEBHOOK_404_EVENT_NOT_FOUND\",\n    \"message\": \"Webhook event not found\",\n    \"status\": 404\n  }\n}"
+            },
+            {
+              "name": "409 no active endpoint",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events/{{event_id}}/resend",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events",
+                    "{{event_id}}",
+                    "resend"
+                  ]
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"WEBHOOK_409_NO_ACTIVE_ENDPOINT\",\n    \"message\": \"No active webhook endpoint for this event\",\n    \"status\": 409\n  }\n}"
+            },
+            {
+              "name": "429 rate limited",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events/{{event_id}}/resend",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events",
+                    "{{event_id}}",
+                    "resend"
+                  ]
+                }
+              },
+              "status": "Too Many Requests",
+              "code": 429,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                },
+                {
+                  "key": "Retry-After",
+                  "value": "42"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"SYS_429_RATE_LIMITED\",\n    \"message\": \"Rate limited\",\n    \"status\": 429\n  }\n}"
+            }
+          ]
+        },
+        {
+          "name": "resend failed webhook events",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{sandbox_url}}/api/merchant/webhooks/events/resend-failed",
+              "host": [
+                "{{sandbox_url}}"
+              ],
+              "path": [
+                "api",
+                "merchant",
+                "webhooks",
+                "events",
+                "resend-failed"
+              ]
+            },
+            "description": "Re-queue every failed delivery of the tenant on its active webhooks, up to 5000 per call; no body is read. Answers 202 {data: {requeued}}; call again until requeued is 0 (requeued 0 is an answer, not an error). Blinx sends the re-queued deliveries within about a minute, with the same bytes and eventId. Delivered, cancelled and pending deliveries stay as they are. It shares the 60-a-minute per-tenant limit with resend webhook event (429 SYS_429_RATE_LIMITED past it); each call also counts against the 100-a-minute merchant limit."
+          },
+          "response": [
+            {
+              "name": "202 requeued",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events/resend-failed",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events",
+                    "resend-failed"
+                  ]
+                }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"data\": {\n    \"requeued\": 3\n  }\n}"
+            },
+            {
+              "name": "202 nothing to resend",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events/resend-failed",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events",
+                    "resend-failed"
+                  ]
+                }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"data\": {\n    \"requeued\": 0\n  }\n}"
+            },
+            {
+              "name": "429 rate limited",
+              "originalRequest": {
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/webhooks/events/resend-failed",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "webhooks",
+                    "events",
+                    "resend-failed"
+                  ]
+                }
+              },
+              "status": "Too Many Requests",
+              "code": 429,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                },
+                {
+                  "key": "Retry-After",
+                  "value": "42"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"error\": {\n    \"code\": \"SYS_429_RATE_LIMITED\",\n    \"message\": \"Rate limited\",\n    \"status\": 429\n  }\n}"
+            }
+          ]
         }
       ],
-      "description": "Webhook subscriptions. Deliveries are {topic, tenantId, data}, signed with your apiSecret in X-Blinx-Signature: t=<ts>,v1=hex HMAC-SHA256(\"<ts>.<raw body>\"); answer 202 Accepted."
+      "description": "Outbound webhooks: subscribe an https endpoint to PAYMENT_UPDATE (payments, receives, sends) and TRANSFER_UPDATE (vault transfers). Full guide: https://blinx-merchant.gitbook.io/docs/webhooks\n\nBody: {eventId, occurredAt, topic, tenantId, data}, in that key order. eventId is a v4 UUID, occurredAt ISO 8601 UTC with milliseconds; the same bytes are sent on every attempt and every resend.\n\nHeaders: Content-Type (application/json); X-Blinx-Timestamp (milliseconds, fresh on each attempt); X-Blinx-Signature (t=<ms>,v1=<hex HMAC-SHA256 of \"<ms>.<raw body>\">, keyed with your API secret; compare in constant time and reject a stale timestamp); X-Blinx-Event-Id (the body's eventId); X-Blinx-Delivery-Attempt (the cumulative attempt count, 1 on the first send).\n\nDelivered: any 2xx within 10 s. A redirect is not followed and counts as a failed attempt, as do a 4xx, a 5xx, a timeout and a transport error.\n\nRetries: an immediate retry, then retries after 1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 12 h and 24 h, each with ±20% jitter: 10 attempts per round, after which the delivery is failed until you resend it.\n\nDelivery is at-least-once with no ordering guarantee: dedupe on eventId, keep the latest data.updatedAt per payment, and never move a terminal status (settled, failed, rejected, expired, cancelled) backwards.\n\nAuto-disable: a webhook with 50 failed attempts in a row and at least 72 h without a 2xx is disabled (active false, disabledReason: repeated_failures, disabledAt set) and gets no new events. Re-enable it with update webhook {\"active\": true}, then call resend failed webhook events. Deliveries pending at the disable are cancelled and need resend webhook event; events published while it was disabled have no delivery.\n\nRetention: an event is kept 30 days after delivery, 90 days after a final failure; a purged event can no longer be listed or resent."
     },
     {
       "name": "data",
@@ -1306,6 +1842,10 @@
     },
     {
       "key": "send_id",
+      "value": ""
+    },
+    {
+      "key": "event_id",
       "value": ""
     }
   ]
