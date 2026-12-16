@@ -45,6 +45,10 @@ signature = hex HMAC-SHA256( apiSecret, `${timestamp}.${METHOD}.${path}.${sha256
 
 The signature covers the **exact** body bytes — send the body verbatim; never reformat or re-serialize it after signing, or the hash won't match.
 
+#### Rate limits
+
+Every authenticated request to `/api/merchant/*` counts against a limit of **100 requests a minute per tenant**, shared by all your API keys. Each response carries `RateLimit-Policy`, `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`; over the limit the answer is `429 SYS_429_RATE_LIMITED` with a `Retry-After` header, and nothing is created. See [Rate limits](rate-limits.md) for the headers, the resend and per-IP limits, and how to retry.
+
 #### Ready-made helpers
 
 Both helper scripts are self-contained (Node's `crypto` only — no service dependencies) and live under `scripts/`:
@@ -52,4 +56,4 @@ Both helper scripts are self-contained (Node's `crypto` only — no service depe
 * `sign-payment-request.ts` — sign an API request from the CLI.
 * `postman-pre-request.js` — sign requests inside Postman.
 
-_Updated: 5 October 2026_
+_Updated: 15 December 2026_

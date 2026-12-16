@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: Blinx Merchant API
-  version: "1.11.0"
+  version: "1.13.0"
   description: |
     Merchant-facing endpoints: quotes, payment links, **receives** — direct
     collections from a third-party sender (_Merchant Receive_) — and **sends** —
@@ -83,6 +83,51 @@ info:
     `401 AUTH_401_INVALID_API_KEY`, or `403 PAY_UNAUTHORIZED_ACCESS` when the tenant
     has no merchant user.
 
+    ---
+
+    ## 3. Webhooks
+
+    Webhook deliveries (the body, the headers, the signature, retries and
+    auto-disable) are described in the **Merchant Webhooks** tag.
+
+    ---
+
+    ## 4. Rate limits
+
+    Every authenticated `/api/merchant/*` request counts against a limit of
+    **100 requests a minute per tenant**. All your API keys and requests share
+    the one limit.
+
+    Each response of those routes carries these headers:
+
+    | Header                | Value                                                    |
+    |-----------------------|----------------------------------------------------------|
+    | `RateLimit-Policy`    | the limit and its window in seconds, e.g. `100;w=60`      |
+    | `RateLimit-Limit`     | requests allowed in the window, e.g. `100`                |
+    | `RateLimit-Remaining` | requests left in the current window                      |
+    | `RateLimit-Reset`     | seconds until the current window resets                  |
+
+    There are no `X-RateLimit-*` headers. The public
+    `GET /api/merchant/payments/limits/{country}` and authentication failures
+    (`401`, `403`) carry no rate-limit headers.
+
+    Over the limit the answer is `429` with a `Retry-After` header (seconds)
+    and the body
+    `{ "error": { "code": "SYS_429_RATE_LIMITED", "message": "Rate limited", "status": 429 } }`.
+    The request is refused before anything is processed, so nothing is
+    created: retry it after `Retry-After` seconds, signed again with a fresh
+    timestamp.
+
+    The two webhook resend calls also keep their own limit of 60 calls a
+    minute. They count against both limits, either can answer the `429`, and
+    an allowed resend shows the resend limit's headers.
+
+    Separately, more than 100 requests a minute from one source IP are
+    refused with a `429` that may carry neither the JSON body nor these
+    headers. Called from one IP, both limits are reached at the same point,
+    so the request over the limit may get this bare `429`. On any `429`, back off: wait `Retry-After` seconds when it is
+    present, otherwise retry with exponential backoff.
+
 servers:
   - url: https://sandbox.api.blinx.xyz
     description: Sandbox
@@ -114,6 +159,41 @@ tags:
       Search every transfer of your tenant — payments, receives, sends and
       vault transfers — in one paged list, filtered by reference, direction,
       status, type, network, counterpart, recipient and creation date.
+  - name: Merchant Webhooks
+    description: |
+      Register the https endpoint Blinx POSTs status changes to, list your
+      webhook events with the state of their deliveries, and resend them.
+      Full guide: https://blinx-merchant.gitbook.io/docs/webhooks
+
+      **Delivery.** Each delivery's body is a `WebhookEnvelope`
+      (`{ eventId, occurredAt, topic, tenantId, data }`), byte-for-byte
+      identical on every attempt and resend. It carries five headers:
+      `Content-Type`, `X-Blinx-Timestamp`, `X-Blinx-Signature`,
+      `X-Blinx-Event-Id` and `X-Blinx-Delivery-Attempt`.
+
+      **Verify each delivery.** `X-Blinx-Signature` is
+      `t=<timestamp>,v1=<signature>`: the signature is the hex HMAC-SHA256 of
+      `<timestamp>.<raw body>` (the timestamp in milliseconds, the raw body
+      bytes before any JSON parsing), keyed with your API secret. Compare it
+      in constant time and reject a stale timestamp; every attempt carries a
+      fresh timestamp and signature.
+
+      **What counts as delivered.** Any 2xx answer within 10 s. A redirect is
+      not followed and, like any other answer or a timeout, is a failed
+      attempt.
+
+      **Retries.** A failed first attempt is followed by an immediate retry,
+      then by retries after 1 min, 5 min, 15 min, 1 h, 3 h, 6 h, 12 h and 24 h,
+      each with ±20% jitter: 10 attempts per round. After that the delivery
+      is `failed` until you resend it.
+
+      **At-least-once, no ordering guarantee.** An event can arrive more than
+      once and out of order: dedupe on `eventId` (or `X-Blinx-Event-Id`), keep
+      the latest `data.updatedAt`, and never move a terminal status back.
+
+      **Auto-disable.** After 50 failed attempts in a row over at least 72
+      hours, Blinx disables the webhook (`disabledReason`
+      `repeated_failures`); re-enable it with `PATCH` `{"active": true}`.
   - name: Merchant Data
     description: >
       Read-only reference data for a supported country — currency and dialling
@@ -244,6 +324,8 @@ paths:
                   status: 403
         "409":
           $ref: '#/components/responses/DuplicateReference'
+        "429":
+          $ref: '#/components/responses/RateLimited'
         "503":
           $ref: '#/components/responses/QuoteUnavailable'
     get:
@@ -254,9 +336,12 @@ paths:
         Returns the tenant's payments, top-ups (receives) and sends, most
         recently created first. Rows of type `payment`, `topup` and `send` are
         listed together; use the `type` field to tell them apart. A payment
-        still `created`/`viewed` past its `validUntil` is moved to `expired` as
-        the list is read. For a filtered, paged list use
-        `POST /api/merchant/transfers/search`.
+        link still `created`/`viewed` moves to `expired` within about two
+        minutes after its `validUntil`, even if nobody reads it, and sends one
+        `PAYMENT_UPDATE` webhook with `failureCode` `expired_not_opened` or
+        `expired_not_confirmed`; any read of a due link (this list included)
+        expires it at once. Receives and sends never expire this way. For a
+        filtered, paged list use `POST /api/merchant/transfers/search`.
       parameters:
         - name: format
           in: query
@@ -292,6 +377,7 @@ paths:
                     purpose: seize global content
                     status: created
                     type: payment
+                    failure: null
                     amount: "5000.00"
                     currencyIn: NGN
                     amountUsd: "3.66"
@@ -305,6 +391,7 @@ paths:
                     reference: inv-0001
                     status: processing
                     type: topup
+                    failure: null
                     amount: "5000.00"
                     currencyIn: NGN
                     amountUsd: "3.53"
@@ -322,13 +409,15 @@ paths:
                 type: string
                 format: binary
               example: |
-                id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut,fees,country,paymentType,payerName,tenant,seller,items,createdAt,cancelledAt,updatedAt
-                a0cf3e84-be3f-468c-84a8-45dd62ada6ee,abc,seize global content,created,payment,,5000.00,NGN,3.66,USDC,,NG,,,Acme,seller@example.com,,2026-11-01T13:52:29.417Z,,2026-11-01T13:52:29.417Z
-                c83ab522-94a2-483a-9927-b8c393a38782,inv-0001,,processing,topup,,5000.00,NGN,3.53,USDC,0.04,NG,bank,Ken Adams,Acme,seller@example.com,,2026-11-01T12:38:54.434Z,,2026-11-01T12:39:08.904Z
+                id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut,fees,country,paymentType,payerName,tenant,seller,items,createdAt,cancelledAt,updatedAt,failureCode
+                a0cf3e84-be3f-468c-84a8-45dd62ada6ee,abc,seize global content,created,payment,,5000.00,NGN,3.66,USDC,,NG,,,Acme,seller@example.com,,2026-11-01T13:52:29.417Z,,2026-11-01T13:52:29.417Z,
+                c83ab522-94a2-483a-9927-b8c393a38782,inv-0001,,processing,topup,,5000.00,NGN,3.53,USDC,0.04,NG,bank,Ken Adams,Acme,seller@example.com,,2026-11-01T12:38:54.434Z,,2026-11-01T12:39:08.904Z,
         "401":
           $ref: '#/components/responses/Unauthorized'
         "403":
           $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/payments/{id}:
     parameters:
@@ -365,6 +454,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/payments/{id}/status:
     parameters:
@@ -405,6 +496,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/payments/limits/{country}:
     get:
@@ -467,8 +560,9 @@ paths:
 
         Transfers not yet in a final status are refreshed from their provider
         as the page is read (one that cannot be refreshed is listed as
-        stored). Unlike `GET /api/merchant/payments`, the search does not move
-        a past-due payment to `expired`.
+        stored). Payment links expire on time with a `PAYMENT_UPDATE` webhook,
+        and the search, like every read, expires a due link at once; receives
+        and sends never expire this way.
       parameters:
         - name: size
           in: query
@@ -529,6 +623,7 @@ paths:
                     reference: payout-0042
                     status: processing
                     type: send
+                    failure: null
                     amount: "150000.00"
                     currencyIn: USDC
                     amountUsd: "100"
@@ -543,6 +638,7 @@ paths:
                     reference: inv-0001
                     status: settled
                     type: topup
+                    failure: null
                     amount: "5000.00"
                     currencyIn: NGN
                     amountUsd: "3.53"
@@ -583,6 +679,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         "403":
           $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/quote:
     post:
@@ -661,6 +759,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         "403":
           $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
         "503":
           $ref: '#/components/responses/QuoteUnavailable'
 
@@ -699,6 +799,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         "403":
           $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/network/{country}:
     get:
@@ -755,6 +857,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         "403":
           $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/verification:
     post:
@@ -816,6 +920,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         "403":
           $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/receive:
     post:
@@ -922,6 +1028,8 @@ paths:
                     - field: reference
                       value: inv-0001
                       message: reference already exists
+        "429":
+          $ref: '#/components/responses/RateLimited'
         "503":
           description: >
             No provider can quote (`PAY_FAILED_QUOTE`), or
@@ -973,6 +1081,7 @@ paths:
                   reference: inv-0001
                   status: processing
                   type: topup
+                  failure: null
                   amount: "5000.00"
                   currencyIn: NGN
                   amountUsd: "3.53"
@@ -990,6 +1099,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/receive/{id}/status:
     parameters:
@@ -1031,6 +1142,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/balance:
     get:
@@ -1066,6 +1179,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        "429":
+          $ref: '#/components/responses/RateLimited'
         "503":
           description: The vault balance could not be obtained right now (`PAY_503_VAULT_PROVIDER_UNAVAILABLE`); retry later.
           content:
@@ -1192,6 +1307,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        "429":
+          $ref: '#/components/responses/RateLimited'
         "503":
           description: >
             The vault balance could not be obtained
@@ -1239,6 +1356,7 @@ paths:
                   purpose: Payout 0001
                   status: processing
                   type: send
+                  failure: null
                   amount: "13240.57"
                   currencyIn: USDC
                   amountUsd: "10"
@@ -1257,6 +1375,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
   /api/merchant/send/{id}/status:
     parameters:
@@ -1297,6 +1417,328 @@ paths:
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+
+  /api/merchant/webhooks:
+    post:
+      tags: [Merchant Webhooks]
+      operationId: createWebhook
+      summary: Register a webhook
+      description: |
+        Registers an https endpoint for one or both topics. Deliveries are
+        signed with your API secret, so no per-webhook secret is issued. The
+        answer is the bare webhook object, not wrapped in `data`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWebhookRequest'
+            example:
+              uri: https://example.com/blinx/webhooks
+              topics: [PAYMENT_UPDATE]
+      responses:
+        "201":
+          description: The webhook, bare (not wrapped in `data`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        "400":
+          $ref: '#/components/responses/InvalidWebhookData'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+    get:
+      tags: [Merchant Webhooks]
+      operationId: listWebhooks
+      summary: List your webhooks
+      description: |
+        Returns your tenant's webhooks as a bare array (not wrapped in `data`).
+        A webhook Blinx disabled after repeated failures shows
+        `active: false`, `disabledReason: repeated_failures` and `disabledAt`.
+      responses:
+        "200":
+          description: The webhooks, a bare array.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Webhook'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+
+  /api/merchant/webhooks/{id}:
+    patch:
+      tags: [Merchant Webhooks]
+      operationId: updateWebhook
+      summary: Update a webhook
+      description: |
+        Changes a webhook's topics or its `active` flag; the `uri` cannot be
+        changed. `{"active": true}` re-enables an auto-disabled webhook and
+        clears `disabledReason` and `disabledAt`. Nothing is re-queued
+        automatically: resend the failed deliveries afterwards with
+        `POST /api/merchant/webhooks/events/resend-failed`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Webhook id (UUID).
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateWebhookRequest'
+            example:
+              active: true
+      responses:
+        "200":
+          description: The updated webhook, bare (not wrapped in `data`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        "400":
+          description: >
+            `WEBHOOK_400_INVALID_DATA` when the body has neither `topics` nor
+            `active`, or `topics` is empty or names an unknown topic; `VAL_400_TYPE_MISMATCH` when
+            `topics` is not an array or `active` is not a boolean.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VAL_400_TYPE_MISMATCH
+                  message: Type mismatch
+                  status: 400
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/WebhookNotFound'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+
+  /api/merchant/webhooks/events:
+    get:
+      tags: [Merchant Webhooks]
+      operationId: listWebhookEvents
+      summary: List webhook events
+      description: |
+        Lists your webhook events and the state of their deliveries, newest
+        first, without the event body. Keyset-paged: pass `nextCursor` back as
+        `cursor` until it is `null`. A page with no match is an answer, not an
+        error: `{ "items": [], "nextCursor": null }`. Every parameter takes a
+        single value; filters combine with AND. A bad filter answers `400`
+        with every bad field listed in `errors`.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: >
+            Matches an event with at least one delivery in this status (exact
+            case).
+          schema:
+            type: string
+            enum: [pending, delivered, failed, cancelled]
+        - name: paymentId
+          in: query
+          required: false
+          description: A payment, receive or send id; another tenant's id answers an empty page.
+          schema:
+            type: string
+            format: uuid
+        - name: from
+          in: query
+          required: false
+          description: >
+            ISO 8601 with an explicit zone, inclusive, on `occurredAt`; must not
+            be after `to`.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: ISO 8601 with an explicit zone, inclusive, on `occurredAt`.
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          required: false
+          description: Page size.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: The `nextCursor` of the previous page.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: One page of events, wrapped in `data`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    $ref: '#/components/schemas/WebhookEventsPage'
+              examples:
+                page:
+                  summary: A page with one more page to fetch
+                  value:
+                    data:
+                      items:
+                        - id: "1042"
+                          eventId: 0b6c8d1e-3f2a-4c5b-9d7e-1a2b3c4d5e6f
+                          topic: PAYMENT_UPDATE
+                          occurredAt: "2026-12-15T09:30:12.345Z"
+                          paymentId: a0cf3e84-be3f-468c-84a8-45dd62ada6ee
+                          deliveries:
+                            - webhookId: 7e9a1c3d-5b2f-4e6a-8c0d-2f4b6d8e0a1c
+                              status: failed
+                              tries: 10
+                              lastAttemptAt: "2026-12-17T07:51:40.118Z"
+                              errorClass: http_5xx
+                      nextCursor: "1042"
+                emptyPage:
+                  summary: No event matches
+                  value:
+                    data:
+                      items: []
+                      nextCursor: null
+        "400":
+          $ref: '#/components/responses/InvalidWebhookData'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+
+  /api/merchant/webhooks/events/{eventId}/resend:
+    post:
+      tags: [Merchant Webhooks]
+      operationId: resendWebhookEvent
+      summary: Resend one event
+      description: |
+        Puts the event's `delivered`, `failed` or `cancelled` deliveries on
+        your active webhooks back in the queue, each for a fresh round of 10
+        attempts, and sends them at once. The same bytes are sent with the same
+        `eventId` and `occurredAt`; `X-Blinx-Delivery-Attempt` continues from
+        the previous count. A delivery still `pending` is left to its retries,
+        so an event whose deliveries are all pending answers `202` with
+        `requeued: 0`. No body is read. Limited to 60 resends a minute per
+        tenant, shared with the bulk resend; each call also counts against the
+        100-a-minute merchant limit.
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          description: The event's `eventId` (UUID).
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "202":
+          description: The event was re-queued; `requeued` counts the deliveries put back.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      eventId:
+                        type: string
+                        format: uuid
+                      requeued:
+                        type: integer
+                        minimum: 0
+              example:
+                data:
+                  eventId: 0b6c8d1e-3f2a-4c5b-9d7e-1a2b3c4d5e6f
+                  requeued: 1
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/WebhookEventNotFound'
+        "409":
+          $ref: '#/components/responses/NoActiveEndpoint'
+        "429":
+          $ref: '#/components/responses/RateLimited'
+
+  /api/merchant/webhooks/events/resend-failed:
+    post:
+      tags: [Merchant Webhooks]
+      operationId: resendFailedWebhookEvents
+      summary: Resend every failed delivery
+      description: |
+        Puts every `failed` delivery of your tenant on an active webhook back
+        in the queue, each for a fresh round of 10 attempts; `delivered`,
+        `cancelled` and `pending` deliveries are left as they are. The
+        re-queued deliveries are sent within about a minute, with the same
+        bytes and `eventId`. One call re-queues up to 5000 deliveries: when it
+        answers `5000`, call again until `requeued` is `0`. `requeued: 0` is an
+        answer, not an error. No body is read. Shares the limit of 60 calls a
+        minute with the single resend; each call also counts against the
+        100-a-minute merchant limit.
+      responses:
+        "202":
+          description: The failed deliveries were re-queued; `requeued` counts them.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      requeued:
+                        type: integer
+                        minimum: 0
+                        maximum: 5000
+              examples:
+                requeued:
+                  summary: Failed deliveries re-queued
+                  value:
+                    data:
+                      requeued: 1500
+                nothingToResend:
+                  summary: Nothing to resend
+                  value:
+                    data:
+                      requeued: 0
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "429":
+          $ref: '#/components/responses/RateLimited'
 
 components:
   securitySchemes:
@@ -1479,6 +1921,112 @@ components:
               code: PAY_FAILED_QUOTE
               message: No quotes available from any provider
               status: 503
+    WebhookNotFound:
+      description: Webhook not found (unknown, not a UUID, or not owned by the caller).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: WEBHOOK_404_NOT_FOUND
+              message: Webhook not found
+              status: 404
+    InvalidWebhookData:
+      description: >
+        Invalid webhook data. On the events list, every bad query field is
+        listed in `errors`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: WEBHOOK_400_INVALID_DATA
+              message: Invalid webhook data
+              status: 400
+    WebhookEventNotFound:
+      description: >
+        The `eventId` is not a UUID, is unknown, belongs to another tenant, or
+        the event was purged after its retention period.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: WEBHOOK_404_EVENT_NOT_FOUND
+              message: Webhook event not found
+              status: 404
+    NoActiveEndpoint:
+      description: >
+        Nothing could be re-queued and no delivery of the event is pending, for
+        example because the event's webhooks are all inactive.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: WEBHOOK_409_NO_ACTIVE_ENDPOINT
+              message: No active webhook endpoint for this event
+              status: 409
+    RateLimited:
+      description: >
+        Rate limited: more than 100 requests a minute for your tenant on the
+        authenticated merchant API or, on the two resend calls, more than 60
+        resends a minute (shared by the single and the bulk resend). Nothing
+        was processed; retry after `Retry-After` seconds.
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+        RateLimit-Policy:
+          $ref: '#/components/headers/RateLimit-Policy'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: SYS_429_RATE_LIMITED
+              message: Rate limited
+              status: 429
+
+  headers:
+    RateLimit-Policy:
+      description: The rate limit and its window in seconds, e.g. `100;w=60`.
+      schema:
+        type: string
+        example: 100;w=60
+    RateLimit-Limit:
+      description: The number of requests allowed in the window.
+      schema:
+        type: integer
+        example: 100
+    RateLimit-Remaining:
+      description: The number of requests left in the current window.
+      schema:
+        type: integer
+        minimum: 0
+        example: 0
+    RateLimit-Reset:
+      description: Seconds until the current window resets.
+      schema:
+        type: integer
+        minimum: 0
+        example: 42
+    Retry-After:
+      description: Seconds to wait before retrying.
+      schema:
+        type: integer
+        minimum: 0
+        example: 42
 
   schemas:
     CountryData:
@@ -1790,7 +2338,8 @@ components:
       type: object
       description: >
         A payment as returned by `GET /api/merchant/payments/{id}` — the same
-        flat shape as a `PaymentSummary` row. Null/unknown fields are omitted.
+        flat shape as a `PaymentSummary` row. Null/unknown fields are omitted,
+        except `failure`, which is always present.
       allOf:
         - $ref: '#/components/schemas/PaymentSummary'
       example:
@@ -1799,6 +2348,7 @@ components:
         purpose: seize global content
         status: processing
         type: payment
+        failure: null
         amount: "5000.00"
         currencyIn: NGN
         amountUsd: "3.66"
@@ -1910,7 +2460,8 @@ components:
       description: >
         A transfer row of `POST /api/merchant/transfers/search`: the same flat
         fields as a `PaymentSummary`, for a transfer of any `TransferType`.
-        Null/unknown fields are omitted; `items` is never populated here.
+        Null/unknown fields are omitted, except `failure`, which is always
+        present; `items` is never populated here.
       properties:
         id:
           type: string
@@ -1925,8 +2476,12 @@ components:
         type:
           $ref: '#/components/schemas/TransferType'
         failure:
-          type: string
-          description: Reason of the last failure or expiry; omitted when none.
+          type: [string, 'null']
+          description: >
+            On `failed`, `rejected`, `expired` and `cancelled`, the fixed message
+            of `failureCode` (see `FailureCode`). On any other status `null`; a
+            link back in `created` or `viewed` after a payer confirm that could
+            not complete can carry that confirm's fixed error message.
         amount:
           type: string
           description: The fiat amount of the transfer.
@@ -1962,6 +2517,11 @@ components:
         updatedAt:
           type: string
           format: date-time
+        failureCode:
+          $ref: '#/components/schemas/FailureCode'
+          description: >
+            Why the row ended in `failed`, `rejected`, `expired` or `cancelled`;
+            absent on any other status. Always the last key.
 
     Pagination:
       type: object
@@ -1984,7 +2544,7 @@ components:
         Flat payment row returned by the list endpoint
         (`GET /api/merchant/payments`) and, as `Payment`, by
         `GET /api/merchant/payments/{id}`. In JSON, null/unknown fields are
-        omitted; the CSV export renders the same fields as columns (empty when
+        omitted, except `failure`, which is always present; the CSV export renders the same fields as columns (empty when
         unset). The property order below is the CSV column order.
       properties:
         id:
@@ -2003,8 +2563,12 @@ components:
           enum: [payment, topup, send]
           description: Row kind — a merchant `payment` (payment link), a `topup` (a receive) or a `send`.
         failure:
-          type: string
-          description: Reason of the last failure or expiry; omitted when none.
+          type: [string, 'null']
+          description: >
+            On `failed`, `rejected`, `expired` and `cancelled`, the fixed message
+            of `failureCode` (see `FailureCode`). On any other status `null`; a
+            link back in `created` or `viewed` after a payer confirm that could
+            not complete can carry that confirm's fixed error message.
         amount:
           type: string
           description: The fiat amount the payer pays, in `currencyIn` (two decimals).
@@ -2056,12 +2620,19 @@ components:
         updatedAt:
           type: string
           format: date-time
+        failureCode:
+          $ref: '#/components/schemas/FailureCode'
+          description: >
+            Why the row ended in `failed`, `rejected`, `expired` or `cancelled`;
+            absent on any other status. Always the last key, and the last CSV column, so the
+            existing columns keep their positions.
       example:
         id: a0cf3e84-be3f-468c-84a8-45dd62ada6ee
         reference: abc
         purpose: seize global content
         status: created
         type: payment
+        failure: null
         amount: "5000.00"
         currencyIn: NGN
         amountUsd: "3.66"
@@ -2300,6 +2871,242 @@ components:
           type: string
         status:
           $ref: '#/components/schemas/PaymentStatus'
+
+    WebhookTopic:
+      type: string
+      description: >
+        A webhook topic: `PAYMENT_UPDATE` (your payments, receives and sends)
+        or `TRANSFER_UPDATE` (your vault transfers).
+      enum: [PAYMENT_UPDATE, TRANSFER_UPDATE]
+
+    Webhook:
+      type: object
+      description: >
+        A webhook registration. Returned bare (not wrapped in `data`) by the
+        create, list and update operations.
+      properties:
+        id:
+          type: string
+          format: uuid
+        uri:
+          type: string
+          description: The https endpoint Blinx POSTs to.
+        active:
+          type: boolean
+          description: False when you deactivated the webhook or Blinx disabled it.
+        topics:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookTopic'
+        tenantId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          format: uuid
+        disabledReason:
+          type: [string, 'null']
+          enum: [repeated_failures, null]
+          description: >
+            `repeated_failures` when Blinx disabled the webhook after 50 failed
+            attempts in a row over at least 72 hours; `null` otherwise.
+        disabledAt:
+          type: [string, 'null']
+          format: date-time
+          description: When Blinx disabled the webhook (ISO 8601 UTC); `null` otherwise.
+      example:
+        id: 7e9a1c3d-5b2f-4e6a-8c0d-2f4b6d8e0a1c
+        uri: https://example.com/blinx/webhooks
+        active: true
+        topics: [PAYMENT_UPDATE]
+        tenantId: 3f1d2c4b-6a5e-4d7c-9b8a-0e1f2a3b4c5d
+        userId: 5c2e8a1f-9d3b-4f7e-a6c0-1b2d3e4f5a6b
+        disabledReason: null
+        disabledAt: null
+
+    CreateWebhookRequest:
+      type: object
+      required: [uri, topics]
+      properties:
+        uri:
+          type: string
+          description: Your endpoint; it must be an `https` URL.
+          example: https://example.com/blinx/webhooks
+        topics:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/WebhookTopic'
+
+    UpdateWebhookRequest:
+      type: object
+      description: >
+        At least one of `topics` and `active`. The `uri` cannot be changed.
+        `{"active": true}` re-enables a webhook and clears `disabledReason` and
+        `disabledAt`.
+      properties:
+        topics:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookTopic'
+        active:
+          type: boolean
+
+    WebhookEvent:
+      type: object
+      description: >
+        One event of `GET /api/merchant/webhooks/events` and the state of its
+        deliveries. It never carries the event body.
+      properties:
+        id:
+          type: string
+          description: The event's list id, a decimal string; the paging cursor.
+          example: "1042"
+        eventId:
+          type: string
+          format: uuid
+          description: As in the delivered body.
+        topic:
+          $ref: '#/components/schemas/WebhookTopic'
+        occurredAt:
+          type: string
+          format: date-time
+          description: As in the delivered body (ISO 8601 UTC with milliseconds).
+        paymentId:
+          type: [string, 'null']
+          format: uuid
+          description: The payment, receive or send the event is about, or `null`.
+        deliveries:
+          type: array
+          description: >
+            One per webhook the event was sent to; `[]` once none is left.
+          items:
+            type: object
+            properties:
+              webhookId:
+                type: string
+                format: uuid
+              status:
+                type: string
+                enum: [pending, delivered, failed, cancelled]
+              tries:
+                type: integer
+                description: The cumulative attempt count, across resends.
+              lastAttemptAt:
+                type: [string, 'null']
+                format: date-time
+              errorClass:
+                type: [string, 'null']
+                description: >
+                  `null` or the class of the last failure: `timeout`, `dns`,
+                  `connect`, `tls`, `blocked_address`, `invalid_url`, `network`
+                  (the connection failed), `redirect`, `http_4xx`, `http_5xx`,
+                  `http_other` (your endpoint answered with a non-2xx status),
+                  `endpoint_inactive` (the webhook was deactivated). New values
+                  may be added: treat any other value as a generic failure.
+
+    WebhookEventsPage:
+      type: object
+      properties:
+        items:
+          type: array
+          description: Newest first.
+          items:
+            $ref: '#/components/schemas/WebhookEvent'
+        nextCursor:
+          type: [string, 'null']
+          description: >
+            Pass it back as `cursor` for the next page; `null` when no further
+            event matches.
+
+    WebhookEnvelope:
+      type: object
+      description: >
+        The body Blinx POSTs to a webhook, with its keys in this order. It is
+        serialized once, when the event is raised, and is byte-for-byte
+        identical on every attempt and every resend. See the Merchant Webhooks
+        tag for the headers, the signature and the delivery rules.
+      required: [eventId, occurredAt, topic, tenantId, data]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: Identifies the event; dedupe on it.
+        occurredAt:
+          type: string
+          format: date-time
+          description: When the event was raised, ISO 8601 UTC with milliseconds.
+        topic:
+          $ref: '#/components/schemas/WebhookTopic'
+        tenantId:
+          type: string
+          format: uuid
+          description: Your tenant id.
+        data:
+          description: >
+            For `PAYMENT_UPDATE`, the payment, receive or send exactly as
+            `GET /api/merchant/payments/{id}` renders it; for
+            `TRANSFER_UPDATE`, the vault transfer.
+      example:
+        eventId: 0b6c8d1e-3f2a-4c5b-9d7e-1a2b3c4d5e6f
+        occurredAt: "2026-12-15T09:30:12.345Z"
+        topic: PAYMENT_UPDATE
+        tenantId: 3f1d2c4b-6a5e-4d7c-9b8a-0e1f2a3b4c5d
+        data:
+          id: a0cf3e84-be3f-468c-84a8-45dd62ada6ee
+          reference: abc
+          purpose: seize global content
+          status: settled
+          type: payment
+          failure: null
+          amount: "5000.00"
+          currencyIn: NGN
+          amountUsd: "3.66"
+          currencyOut: USDC
+          fees: "0.04"
+          country: NG
+          paymentType: bank
+          payerName: Ken Adams
+          tenant: Acme
+          seller: seller@example.com
+          createdAt: "2026-12-15T09:02:41.417Z"
+          updatedAt: "2026-12-15T09:30:12.340Z"
+
+    FailureCode:
+      type: string
+      description: |
+        Why a payment, receive or send ended in `failed`, `rejected`, `expired`
+        or `cancelled`. Each code has one fixed message, carried in `failure`:
+
+        | `failureCode` | `failure` |
+        | --- | --- |
+        | `expired_not_opened` | user did not open the link |
+        | `expired_not_confirmed` | user did not proceed with payment |
+        | `payer_declined` | The payer declined the payment |
+        | `merchant_cancelled` | The merchant cancelled the payment |
+        | `provider_expired` | The provider order expired before it was paid |
+        | `provider_error` | The transaction could not be processed |
+        | `declined_by_provider` | The provider declined the transaction |
+        | `refund_failed` | The refund could not be completed |
+        | `payout_below_requested` | The payout would be below the requested amount |
+        | `provider_unavailable` | The provider could not be reached |
+        | `invalid_account` | The account details are invalid |
+        | `compliance_rejected` | The transaction was refused by compliance checks |
+
+        New codes may be added: treat an unknown code as a generic failure.
+      enum:
+        - expired_not_opened
+        - expired_not_confirmed
+        - payer_declined
+        - merchant_cancelled
+        - provider_expired
+        - provider_error
+        - declined_by_provider
+        - refund_failed
+        - payout_below_requested
+        - provider_unavailable
+        - invalid_account
+        - compliance_rejected
 
     ErrorResponse:
       type: object

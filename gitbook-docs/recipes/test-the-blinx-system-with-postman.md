@@ -26,7 +26,7 @@ Every request is signed automatically by the collection's pre-request script —
 | `send_country` / `send_currency` | `NG` / `NGN` | the send requests — the receiver's country and its currency |
 | `send_channel` | `bank` | which kind of network the send networks request picks |
 
-These are filled in by the requests themselves, so run them in order: `payment_id`, `payment_code`, `receive_amount_in` / `receive_amount_out` / `receive_rate`, `source_network_id`, `receive_id`, `send_amount_in` / `send_amount_out` / `send_rate`, `destination_network_id`, `send_id`, `webhook_id`.
+These are filled in by the requests themselves, so run them in order: `payment_id`, `payment_code`, `receive_amount_in` / `receive_amount_out` / `receive_rate`, `source_network_id`, `receive_id`, `send_amount_in` / `send_amount_out` / `send_rate`, `destination_network_id`, `send_id`, `webhook_id`, `event_id`.
 
 ## Requests
 
@@ -72,6 +72,9 @@ Run these in order — each one uses what the previous one saved. A send moves r
 * **create webhook** — `POST /api/merchant/webhooks`. Registers your endpoint for `PAYMENT_UPDATE`, so status changes are pushed to you instead of polled. Replace the example `uri` with your own https URL. The script saves `webhook_id`.
 * **get webhooks** — `GET /api/merchant/webhooks`. Your webhook subscriptions.
 * **update webhook** — `PATCH /api/merchant/webhooks/{{webhook_id}}`. Changes a subscription's topics or turns it off (`active: false`).
+* **list webhook events** — `GET /api/merchant/webhooks/events`. Your webhook events, newest first, with the state of each delivery; enable the filters in *Params*. The script saves the first event's `eventId` as `event_id`. See [Webhooks](../webhooks.md#list-webhook-events).
+* **resend webhook event** — `POST /api/merchant/webhooks/events/{{event_id}}/resend`. Sends one event again to your active webhooks: `202` with `requeued`, `404` for an unknown event, `409` when no active webhook can take it.
+* **resend failed webhook events** — `POST /api/merchant/webhooks/events/resend-failed`. Re-queues every failed delivery, up to 5000 per call: `202` with `requeued`; call again until it is `0`.
 
 ### data
 

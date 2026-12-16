@@ -236,6 +236,7 @@ curl http://localhost:3001/api/merchant/payments/a0cf3e84-be3f-468c-84a8-45dd62a
     "purpose": "seize global content",
     "status": "created",
     "type": "payment",
+    "failure": null,
     "amount": "5000.00",
     "currencyIn": "NGN",
     "amountUsd": "3.66",
@@ -259,12 +260,37 @@ Once the payer has confirmed, the payment also carries `fees` and the payer's `p
 { "data": { …, "status": "processing", …, "fees": "0.04", …, "paymentType": "bank", "payerName": "Ken Adams", … } }
 ```
 
-* Poll until `status` reaches a terminal value — `settled` (paid) or `failed` / `rejected` / `expired` / `cancelled` (not paid). Everything else is in-flight; keep waiting. When a payment fails or expires, `failure` carries the reason.
+* Poll until `status` reaches a terminal value — `settled` (paid) or `failed` / `rejected` / `expired` / `cancelled` (not paid). Everything else is in-flight; keep waiting. On `failed`, `rejected`, `expired` or `cancelled` the payment carries a fixed `failure` message and a `failureCode` from the [Failure codes](#failure-codes) table.
 * `amount` is the fiat the payer pays (`currencyIn`); `amountUsd` is what the payment settles, in `currencyOut` — your `amountUsd` when you created it with one, otherwise the quote's.
 * `items` echoes the line items sent on create (absent when the payment has none) — not necessarily in the order you sent them. The list endpoint does not include them.
 * `paymentType` / `payerName` appear once the payer has confirmed (they describe the payer's bank or mobile-money account).
 * A payment not owned by the caller's tenant → `404 PAY_404_NOT_FOUND`. The same 404 covers unknown ids: existence is never disclosed.
-* **Null/unknown fields are omitted, not sent as `null`.** Fields like `amountUsd`, `failure` or `cancelledAt` are simply absent until they have a value — read a missing key as "not set".
+* **`failure` is always present.** It is `null` on any status other than `failed`, `rejected`, `expired` and `cancelled`; the one exception is a link back in `created` or `viewed` after a payer confirm that could not complete, whose `failure` can carry that confirm's fixed error message. `failureCode` is absent outside those four statuses.
+* **Other fields without a value can be absent or `null`** (an unset `amountUsd` is an empty string) — read any of them as "not set".
+
+#### Failure codes
+
+On `failed`, `rejected`, `expired` and `cancelled`, `failureCode` says why and `failure` carries its fixed message:
+
+| `failureCode` | `failure` |
+| --- | --- |
+| `expired_not_opened` | user did not open the link |
+| `expired_not_confirmed` | user did not proceed with payment |
+| `payer_declined` | The payer declined the payment |
+| `merchant_cancelled` | The merchant cancelled the payment |
+| `provider_expired` | The provider order expired before it was paid |
+| `provider_error` | The transaction could not be processed |
+| `declined_by_provider` | The provider declined the transaction |
+| `refund_failed` | The refund could not be completed |
+| `payout_below_requested` | The payout would be below the requested amount |
+| `provider_unavailable` | The provider could not be reached |
+| `invalid_account` | The account details are invalid |
+| `compliance_rejected` | The transaction was refused by compliance checks |
+
+* `failureCode` is the last key of the payment, and the last column of the CSV export, so the existing columns keep their positions.
+* Payments, receives and sends read through the merchant API and the `PAYMENT_UPDATE` webhook carry it alike.
+* Payments that failed before `failureCode` was introduced get a code derived from their stored state.
+* New codes may be added: treat an unknown code as a generic failure.
 
 **4. List payments (bulk)**
 
@@ -280,10 +306,10 @@ curl 'http://localhost:3001/api/merchant/payments?format=csv' \
   -H "x-api-key: $KEY" -H "x-timestamp: $TS" -H "x-signature: $SIG"
 ```
 
-Rows have the same flat shape as the single-payment read. The list also includes your vault top-ups — filter on `type` (`payment` | `topup`). Payments still `created`/`viewed` past their `validUntil` are moved to `expired` as the list is read. `?format=csv` returns the same rows as an RFC 4180 CSV file (`text/csv`, `Content-Disposition: attachment`), with these columns (empty when unset):
+Rows have the same flat shape as the single-payment read. The list also includes your vault top-ups — filter on `type` (`payment` | `topup`). A payment link still `created` or `viewed` moves to `expired` within about two minutes after its `validUntil`, even if nobody reads it, and a read of a link that is due expires it at once. Each expiry sends one `PAYMENT_UPDATE` webhook with `failureCode` `expired_not_opened` (the payer never opened the link) or `expired_not_confirmed` (the payer opened it but did not confirm). Receives and sends never expire this way: they close through the provider's updates. `?format=csv` returns the same rows as an RFC 4180 CSV file (`text/csv`, `Content-Disposition: attachment`), with these columns (empty when unset):
 
 ```
-id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut,fees,country,paymentType,payerName,tenant,seller,items,createdAt,cancelledAt,updatedAt
+id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut,fees,country,paymentType,payerName,tenant,seller,items,createdAt,cancelledAt,updatedAt,failureCode
 ```
 
 #### Errors

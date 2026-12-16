@@ -15,7 +15,7 @@ Create a **payment link** — an itemized request you share with a payer so they
 | **Request title** | Shown to the payer and included in the payment request email. **Required** |
 | **Reference** | Your own reference for the request. **Required** |
 | **Type** | The reason for the payment (gift, bills, groceries, …). Defaults to **other** |
-| **Valid until** | An expiry date and time for the link. Must be at least 1 hour out |
+| **Valid until** | An expiry date and time for the link. Must be at least 1 hour out. A link the payer has not confirmed by then moves to **Expired** within about two minutes after this time, even if nobody opens it, and a `PAYMENT_UPDATE` webhook is sent |
 
 Required fields are marked with a red asterisk after the label.
 
