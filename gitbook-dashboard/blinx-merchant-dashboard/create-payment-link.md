@@ -38,3 +38,5 @@ Confirm with **Create payment link** to generate it.
 <figure><img src="../.gitbook/assets/new-design/create-payment-link-result.png" alt=""><figcaption></figcaption></figure>
 
 On the result screen you can **Copy** the link, **Open** it, **Email the payer**, or **Create another link**.
+
+> **Sandbox tenant in preview.** The link is stored as a preview transfer (`preview: true`) and its payer link is not payable: the service answers a `redirectUrl` and `code` that look real, but the payer page finds no payment, nothing reaches a payer, no webhook is sent, and emailing it to the payer is refused `409 TEN_409_PREVIEW`. See [Preview and live tenants](../README.md#preview-and-live-tenants-sandbox).

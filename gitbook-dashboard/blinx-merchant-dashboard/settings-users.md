@@ -17,4 +17,4 @@ The Users subpage lists the people who use this tenant — *the people who use t
 
 The **Email**, **Country** and **Verification state** headers carry funnel filters, and the list is paged (shown as "Users 1–N of N").
 
-> At least one **KYC-approved** user is part of your tenant's [business readiness](settings-general.md) — it is required before you can collect or pay out.
+> At least one **KYC-approved** user is part of your tenant's [business readiness](settings-general.md) — in production it is required before you can collect or pay out. The sandbox service does not require it.

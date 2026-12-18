@@ -2,13 +2,28 @@ openapi: 3.1.0
 
 info:
   title: Blinx Merchant API
-  version: "1.13.0"
+  version: "1.14.0"
   description: |
     Merchant-facing endpoints: quotes, payment links, **receives** — direct
     collections from a third-party sender (_Merchant Receive_) — and **sends** —
     payouts from your vault to a third-party receiver (_Merchant Send_).
     Merchants are authenticated per request with an **apiKey + apiSecret HMAC
     signature** — there is no session or bearer token.
+
+    ### Sandbox: preview and live tenants
+
+    A new sandbox tenant starts in **preview**. Its payments, receives and
+    sends are accepted, checked, quoted and stored, but never executed, and
+    they send no webhooks. A preview payment's payer link and code look real
+    but lead nowhere (the payer page finds no payment), a preview receive has no
+    `bankInfo`, and a preview send stays `created` with nothing paid out. In
+    the sandbox every payment, receive and send record carries `preview`
+    (`true` for a preview record, `false` otherwise). Once Blinx promotes the
+    tenant to **live**, its preview records are deleted and everything runs.
+    A preview tenant with no activity for 30 days is removed.
+
+    The sandbox does not require KYB or KYC. Production requires them, has no
+    preview tenants and no `preview` field.
 
     ---
 
@@ -141,19 +156,26 @@ security:
 
 tags:
   - name: Merchant Payments
-    description: Create and read payments as an authenticated merchant (tenant).
+    description: >
+      Create and read payments as an authenticated merchant (tenant). A
+      sandbox tenant in preview gets its payments stored with a payer link that
+      is not payable: nothing reaches a payer and no webhook is sent.
   - name: Merchant Receive
     description: >
       Receive funds directly from a third-party sender (no payer page): list
       the networks the sender can pay from, verify the sender's account,
       create the receive and follow its status. A receive settles in USDC to
-      your vault address.
+      your vault address. A sandbox tenant in preview gets its receives stored
+      with no deposit instructions: nothing is collected and no webhook is
+      sent.
   - name: Merchant Send
     description: >
       Pay out from your vault to a third-party receiver's bank or mobile-money
       account: read your balance, list the payout networks, verify the
       receiver's account, create the send and follow its status. A send pays
-      out from your vault address (USDC).
+      out from your vault address (USDC). A sandbox tenant in preview gets its
+      sends stored with status `created`: nothing is paid out and no webhook
+      is sent.
   - name: Merchant Transfers
     description: >
       Search every transfer of your tenant — payments, receives, sends and
@@ -242,6 +264,15 @@ paths:
         otherwise the payer's bank picks it when the payer confirms. A merchant
         `POST /api/merchant/quote` beforehand is indicative only and does not
         bind the provider used for the payment.
+
+        In production the tenant must have passed KYB and KYC (`403`
+        otherwise); the sandbox does not require them.
+
+        **Sandbox preview tenant.** The payment is checked, quoted and stored
+        the same way, but it never reaches a payer: the answer carries a
+        `redirectUrl` and `code` that look real, whose code is never stored
+        (the payer page finds no payment), and `preview: true` (see the
+        `preview` example); no webhook is sent for it.
       requestBody:
         required: true
         content:
@@ -295,24 +326,37 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CreatePaymentResponse'
-              example:
-                data:
-                  redirectUrl: https://app.blinx.example/payment/foam-bark-95162
-                  validUntil: "2026-08-01T00:00:00.000Z"
-                  code: foam-bark-95162
-                  id: 7b2c1e90-1f0a-4a2e-9a0d-2c3b4d5e6f70
+              examples:
+                live:
+                  summary: A payment with its payer link
+                  value:
+                    data:
+                      redirectUrl: https://app.blinx.example/payment/foam-bark-95162
+                      validUntil: "2026-08-01T00:00:00.000Z"
+                      code: foam-bark-95162
+                      id: 7b2c1e90-1f0a-4a2e-9a0d-2c3b4d5e6f70
+                preview:
+                  summary: Sandbox preview tenant — stored, payer link not payable
+                  value:
+                    data:
+                      id: 5d0c7e2a-8b14-4f6e-9a3c-1e2f3a4b5c6d
+                      validUntil: "2026-12-20T12:00:00.000Z"
+                      redirectUrl: https://app.blinx.example/payment/sage-wren-29803
+                      code: sage-wren-29803
+                      preview: true
         "400":
           $ref: '#/components/responses/InvalidPaymentRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
         "403":
           description: >
-            The tenant has not passed KYB (`GATE_403_KYB_REQUIRED`) or KYC
-            (`GATE_403_KYC_REQUIRED`), or has no merchant user
-            (`PAY_UNAUTHORIZED_ACCESS`). Nothing is created. The payer's
-            confirm of an existing payment link is refused with the same
-            `GATE_403_KYB_REQUIRED` while the tenant has no approved KYB; the
-            link stays confirmable once the KYB is approved.
+            In production, the tenant has not passed KYB
+            (`GATE_403_KYB_REQUIRED`) or KYC (`GATE_403_KYC_REQUIRED`); the
+            sandbox does not require them. Or the tenant has no merchant user
+            (`PAY_UNAUTHORIZED_ACCESS`). Nothing is created. In production the
+            payer's confirm of an existing payment link is refused with the
+            same `GATE_403_KYB_REQUIRED` while the tenant has no approved KYB;
+            the link stays confirmable once the KYB is approved.
           content:
             application/json:
               schema:
@@ -349,7 +393,9 @@ paths:
           description: |
             Response representation. `json` (the default) returns the payment
             array; `csv` returns the same rows as an RFC 4180 CSV file, served
-            as `text/csv` with a `Content-Disposition: attachment` header.
+            as `text/csv` with a `Content-Disposition: attachment` header. In
+            the sandbox the CSV has a last `preview` column after
+            `failureCode`; production has no `preview` column.
           schema:
             type: string
             enum: [json, csv]
@@ -930,7 +976,8 @@ paths:
       summary: Receive funds from a third-party sender
       description: |
         Creates a **direct collection** from a third-party sender — there is no
-        payer page. Requires the tenant to have passed KYB and KYC.
+        payer page. In production the tenant must have passed KYB and KYC
+        (`403` otherwise); the sandbox does not require them.
 
         Take `amountIn`, `amountOut` and `rate` from a receive quote
         (`POST /api/merchant/quote`, fiat → token). The receive always settles
@@ -947,6 +994,11 @@ paths:
 
         Follow the outcome with `GET /api/merchant/receive/{id}/status`, or a
         `PAYMENT_UPDATE` webhook.
+
+        **Sandbox preview tenant.** The receive is checked and stored the same
+        way, but no collection is opened: the answer is `{id}` with no
+        `bankInfo` (see the `preview` example), nothing is collected and no
+        webhook is sent.
       requestBody:
         required: true
         content:
@@ -993,14 +1045,20 @@ paths:
                   value:
                     data:
                       id: 0d1f7a52-6c43-4b8e-9f7d-0a1b2c3d4e5f
+                preview:
+                  summary: Sandbox preview tenant — stored, nothing collected
+                  value:
+                    data:
+                      id: 9e2b4c61-7a3d-4f58-8b0e-3c4d5e6f7a8b
         "400":
           $ref: '#/components/responses/InvalidReceiveRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
         "403":
           description: >
-            The tenant has not passed KYB (`GATE_403_KYB_REQUIRED`) or KYC
-            (`GATE_403_KYC_REQUIRED`), or has no merchant user.
+            In production, the tenant has not passed KYB
+            (`GATE_403_KYB_REQUIRED`) or KYC (`GATE_403_KYC_REQUIRED`); the
+            sandbox does not require them. Or the tenant has no merchant user.
           content:
             application/json:
               schema:
@@ -1200,7 +1258,8 @@ paths:
       summary: Send funds to a third-party receiver
       description: |
         Pays out from your vault to a third-party receiver's bank or
-        mobile-money account. Requires the tenant to have passed KYB and KYC.
+        mobile-money account. In production the tenant must have passed KYB
+        and KYC (`403` otherwise); the sandbox does not require them.
 
         Take `amountIn`, `amountOut` and `rate` from a send quote
         (`POST /api/merchant/quote`, token → fiat). The send executes at the
@@ -1232,6 +1291,12 @@ paths:
 
         Follow the outcome with `GET /api/merchant/send/{id}/status`, or a
         `PAYMENT_UPDATE` webhook.
+
+        **Sandbox preview tenant.** The send is still validated, quoted and
+        checked against the payout limits and the `reference` rule (the `400`
+        and `409` answers), but your balance is not checked and nothing is paid
+        out: it is stored with status `created`, the answer is
+        `{id, reference, status: "created"}` and no webhook is sent.
       requestBody:
         required: true
         content:
@@ -1289,8 +1354,9 @@ paths:
                       message: amountIn exceeds the available balance (31.58)
         "403":
           description: >
-            The tenant has not passed KYB (`GATE_403_KYB_REQUIRED`) or KYC
-            (`GATE_403_KYC_REQUIRED`), or has no merchant user.
+            In production, the tenant has not passed KYB
+            (`GATE_403_KYB_REQUIRED`) or KYC (`GATE_403_KYC_REQUIRED`); the
+            sandbox does not require them. Or the tenant has no merchant user.
           content:
             application/json:
               schema:
@@ -2223,26 +2289,36 @@ components:
           type: object
           properties:
             redirectUrl:
-              type: string
+              type: [string, "null"]
               format: uri
               description: >
                 Hosted URL where the payer completes the payment
                 (`{appUrl}/payment/{code}` — keyed on the payer `code`, not the id).
+                For a sandbox preview tenant's payment it looks real but
+                leads nowhere: the payer page finds no payment.
             validUntil:
               type: string
               format: date-time
               description: When the payment expires (ISO 8601).
             code:
-              type: string
+              type: [string, "null"]
               description: >
                 Short human-readable payer code (format `word-word-####C`). It is
                 the last path segment of `redirectUrl`; the payment `id` never
-                appears in the payer link.
+                appears in the payer link. For a sandbox preview tenant's
+                payment it is never stored, so it finds no payment.
               example: foam-bark-95162
             id:
               type: string
               format: uuid
               description: The created payment's id (used for GET /payments/{id}).
+            preview:
+              type: boolean
+              description: >
+                Present, and `true`, only on a sandbox preview tenant's
+                payment: it is stored but never reaches a payer. A live
+                payment's answer has no `preview` key; production never
+                returns it.
 
     QuoteRequest:
       type: object
@@ -2521,7 +2597,14 @@ components:
           $ref: '#/components/schemas/FailureCode'
           description: >
             Why the row ended in `failed`, `rejected`, `expired` or `cancelled`;
-            absent on any other status. Always the last key.
+            absent on any other status. The last key in production; in the
+            sandbox `preview` follows it.
+        preview:
+          type: boolean
+          description: >
+            Sandbox only, the last key: `true` for a sandbox preview tenant's
+            record (stored, never executed), `false` otherwise. Production
+            omits it.
 
     Pagination:
       type: object
@@ -2624,8 +2707,15 @@ components:
           $ref: '#/components/schemas/FailureCode'
           description: >
             Why the row ended in `failed`, `rejected`, `expired` or `cancelled`;
-            absent on any other status. Always the last key, and the last CSV column, so the
-            existing columns keep their positions.
+            absent on any other status. In production the last key and the last
+            CSV column, so the existing columns keep their positions; in the
+            sandbox `preview` follows it.
+        preview:
+          type: boolean
+          description: >
+            Sandbox only, the last key and the last CSV column: `true` for a
+            sandbox preview tenant's record (stored, never executed), `false`
+            otherwise. Production omits it.
       example:
         id: a0cf3e84-be3f-468c-84a8-45dd62ada6ee
         reference: abc
@@ -2746,6 +2836,10 @@ components:
 
     ReceiveResponse:
       type: object
+      description: >
+        The created receive. A sandbox preview tenant's receive is `{id}`
+        only: it is stored with no deposit instructions, so `bankInfo` is
+        absent.
       required: [id]
       properties:
         id:
@@ -2862,6 +2956,9 @@ components:
 
     SendResponse:
       type: object
+      description: >
+        The created send. A sandbox preview tenant's send is stored with status
+        `created` and nothing is paid out.
       properties:
         id:
           type: string

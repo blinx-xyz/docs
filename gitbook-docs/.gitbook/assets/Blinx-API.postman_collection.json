@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "7d4370b4-375e-443f-b330-ac9d792bd956",
     "name": "Blinx API",
-    "description": "Blinx API (signed requests). Set api_key and api_secret; the collection pre-request script signs every request (x-api-key, x-timestamp, x-signature). See docs/postman-pre-request.md. Rate limit: every authenticated request counts against a per-tenant limit of 100 a minute, shared by all your API keys. Each response carries RateLimit-Policy (100;w=60), RateLimit-Limit, RateLimit-Remaining and RateLimit-Reset (seconds until the window resets). Over the limit the answer is 429 SYS_429_RATE_LIMITED with a Retry-After header (seconds); nothing is processed, so retry after Retry-After. The public GET /api/merchant/payments/limits/:country and authentication failures carry no rate-limit headers. A 429 without the JSON body can also come from the per-IP limit of 100 a minute: on any 429, wait Retry-After seconds when present, otherwise back off exponentially.",
+    "description": "Blinx API (signed requests). Set api_key and api_secret; the collection pre-request script signs every request (x-api-key, x-timestamp, x-signature). See docs/postman-pre-request.md. Rate limit: every authenticated request counts against a per-tenant limit of 100 a minute, shared by all your API keys. Each response carries RateLimit-Policy (100;w=60), RateLimit-Limit, RateLimit-Remaining and RateLimit-Reset (seconds until the window resets). Over the limit the answer is 429 SYS_429_RATE_LIMITED with a Retry-After header (seconds); nothing is processed, so retry after Retry-After. The public GET /api/merchant/payments/limits/:country and authentication failures carry no rate-limit headers. A 429 without the JSON body can also come from the per-IP limit of 100 a minute: on any 429, wait Retry-After seconds when present, otherwise back off exponentially. A new sandbox tenant starts in preview: its payments, receives and sends are stored, never executed, and send no webhooks until Blinx promotes it to live. In the sandbox every payment, receive and send record carries `preview`; production omits it.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
     "_exporter_id": "386887"
   },
@@ -18,7 +18,81 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "// ─────────────────────────────────────────────────────────────────────────────\n// Blinx — Postman POST-RESPONSE script\n// Grabs response.data.redirectUrl and offers a one-click \"Copy\" in the Visualize tab.\n//\n// Paste into the request's \"Scripts → Post-response\" tab (older UI: \"Tests\").\n//\n// Why a button: Postman's sandbox has no OS clipboard access, and browsers only\n// allow a clipboard write on a real click — so the copy happens when you press\n// the button in the Visualize tab. The value is also saved to the `redirectUrl`\n// variable and logged to the console for use without clicking.\n// ─────────────────────────────────────────────────────────────────────────────\n\nlet redirectUrl;\ntry {\n  const body = pm.response.json();\n  redirectUrl = body && body.data ? body.data.redirectUrl : undefined;\n  payment_id = body && body.data ? body.data.id : undefined;\n} catch (e) {\n  console.log('Response is not JSON:', e.message);\n}\n\nif (!redirectUrl) {\n  console.log('No data.redirectUrl in the response.');\n  pm.visualizer.set('<p style=\"font-family:sans-serif;color:#b00\">No <code>data.redirectUrl</code> in the response.</p>');\n} else {\n  // Save + log so it is usable without opening the Visualize tab.\n  pm.environment.set('redirectUrl', redirectUrl);\n  pm.variables.set('redirectUrl', redirectUrl);\n  console.log('redirectUrl:', redirectUrl);\n\n  const parts = redirectUrl.split('/')\n  const payment_code = parts[parts.length-1]\n  pm.collectionVariables.set(\"payment_id\", payment_id);\n  pm.collectionVariables.set(\"payment_code\", payment_code);\n  console.log('payment_id:', payment_id, pm.collectionVariables.get(\"payment_id\"));\n\n  const template = `\n    <div style=\"font-family:sans-serif;font-size:13px\">\n      <input id=\"u\" style=\"width:100%;box-sizing:border-box;padding:8px\" value=\"{{url}}\" readonly>\n      <div style=\"margin-top:8px\">\n        <button id=\"b\" style=\"padding:8px 14px;cursor:pointer\">Copy redirectUrl</button>\n        <a href=\"{{url}}\" target=\"_blank\" rel=\"noopener\" style=\"margin-left:10px\">Open ↗</a>\n        <span id=\"s\" style=\"margin-left:10px;color:#080\"></span>\n      </div>\n    </div>\n    <script>\n      document.getElementById('b').addEventListener('click', function () {\n        var el = document.getElementById('u');\n        var ok = function () { document.getElementById('s').textContent = 'Copied!'; };\n        var viaExec = function () {\n          el.focus(); el.select();\n          try { if (document.execCommand('copy')) return ok(); } catch (e) {}\n          document.getElementById('s').textContent = 'Press Ctrl/Cmd+C';\n        };\n        if (navigator.clipboard && navigator.clipboard.writeText) {\n          navigator.clipboard.writeText(el.value).then(ok, viaExec);\n        } else {\n          viaExec();\n        }\n      });\n    </script>\n  `;\n  pm.visualizer.set(template, { url: redirectUrl });\n}\n"
+                  "// ─────────────────────────────────────────────────────────────────────────────",
+                  "// Blinx — Postman POST-RESPONSE script",
+                  "// Grabs response.data.redirectUrl and offers a one-click \"Copy\" in the Visualize tab.",
+                  "//",
+                  "// Paste into the request's \"Scripts → Post-response\" tab (older UI: \"Tests\").",
+                  "//",
+                  "// Why a button: Postman's sandbox has no OS clipboard access, and browsers only",
+                  "// allow a clipboard write on a real click — so the copy happens when you press",
+                  "// the button in the Visualize tab. The value is also saved to the `redirectUrl`",
+                  "// variable and logged to the console for use without clicking.",
+                  "// ─────────────────────────────────────────────────────────────────────────────",
+                  "",
+                  "let redirectUrl;",
+                  "let payment_id;",
+                  "let preview;",
+                  "try {",
+                  "  const body = pm.response.json();",
+                  "  redirectUrl = body && body.data ? body.data.redirectUrl : undefined;",
+                  "  payment_id = body && body.data ? body.data.id : undefined;",
+                  "  preview = Boolean(body && body.data && body.data.preview === true);",
+                  "} catch (e) {",
+                  "  console.log('Response is not JSON:', e.message);",
+                  "}",
+                  "",
+                  "// Store the id of every created payment, a sandbox preview one included.",
+                  "if (payment_id) {",
+                  "  pm.collectionVariables.set(\"payment_id\", payment_id);",
+                  "}",
+                  "",
+                  "if (preview) {",
+                  "  console.log('Preview payment (sandbox): its payer link is not payable (the payer page finds no payment). payment_id:', payment_id);",
+                  "  pm.visualizer.set('<p style=\"font-family:sans-serif\">Preview payment (sandbox): its payer link is not payable (the payer page finds no payment). The payment id is stored in <code>payment_id</code>.</p>');",
+                  "} else if (!redirectUrl) {",
+                  "  console.log('No data.redirectUrl in the response.');",
+                  "  pm.visualizer.set('<p style=\"font-family:sans-serif;color:#b00\">No <code>data.redirectUrl</code> in the response.</p>');",
+                  "} else {",
+                  "  // Save + log so it is usable without opening the Visualize tab.",
+                  "  pm.environment.set('redirectUrl', redirectUrl);",
+                  "  pm.variables.set('redirectUrl', redirectUrl);",
+                  "  console.log('redirectUrl:', redirectUrl);",
+                  "",
+                  "  const parts = redirectUrl.split('/')",
+                  "  const payment_code = parts[parts.length-1]",
+                  "  pm.collectionVariables.set(\"payment_code\", payment_code);",
+                  "  console.log('payment_id:', payment_id, pm.collectionVariables.get(\"payment_id\"));",
+                  "",
+                  "  const template = `",
+                  "    <div style=\"font-family:sans-serif;font-size:13px\">",
+                  "      <input id=\"u\" style=\"width:100%;box-sizing:border-box;padding:8px\" value=\"{{url}}\" readonly>",
+                  "      <div style=\"margin-top:8px\">",
+                  "        <button id=\"b\" style=\"padding:8px 14px;cursor:pointer\">Copy redirectUrl</button>",
+                  "        <a href=\"{{url}}\" target=\"_blank\" rel=\"noopener\" style=\"margin-left:10px\">Open ↗</a>",
+                  "        <span id=\"s\" style=\"margin-left:10px;color:#080\"></span>",
+                  "      </div>",
+                  "    </div>",
+                  "    <script>",
+                  "      document.getElementById('b').addEventListener('click', function () {",
+                  "        var el = document.getElementById('u');",
+                  "        var ok = function () { document.getElementById('s').textContent = 'Copied!'; };",
+                  "        var viaExec = function () {",
+                  "          el.focus(); el.select();",
+                  "          try { if (document.execCommand('copy')) return ok(); } catch (e) {}",
+                  "          document.getElementById('s').textContent = 'Press Ctrl/Cmd+C';",
+                  "        };",
+                  "        if (navigator.clipboard && navigator.clipboard.writeText) {",
+                  "          navigator.clipboard.writeText(el.value).then(ok, viaExec);",
+                  "        } else {",
+                  "          viaExec();",
+                  "        }",
+                  "      });",
+                  "    </script>",
+                  "  `;",
+                  "  pm.visualizer.set(template, { url: redirectUrl });",
+                  "}",
+                  ""
                 ]
               }
             }
@@ -63,9 +137,65 @@
                 "payments"
               ]
             },
-            "description": "Create a payment (payment link). Price it with amount (local fiat) or amountUsd (USD you receive; the payer's fiat amount is solved) — at least one; with both, amountUsd decides. Requires the tenant to have passed KYB and KYC. The response carries data.redirectUrl; the post-response script stores the payment id in {{payment_id}}."
+            "description": "Create a payment (payment link). Price it with amount (local fiat) or amountUsd (USD you receive; the payer's fiat amount is solved) — at least one; with both, amountUsd decides. In production the tenant must have passed KYB and KYC (403 otherwise); the sandbox does not require them. A live payment's response carries data.redirectUrl and the payer code. For a sandbox tenant in preview the payment is checked, quoted and stored but never reaches a payer: the answer is 201 {data: {id, validUntil, redirectUrl, code, preview: true}}, whose payer code is never stored (the link looks real but the payer page finds no payment), and no webhook is sent. The post-response script stores the payment id in {{payment_id}} in both cases."
           },
-          "response": []
+          "response": [
+            {
+              "name": "201 preview payment (sandbox)",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "x-api-key",
+                    "value": ""
+                  },
+                  {
+                    "key": "x-timestamp",
+                    "value": ""
+                  },
+                  {
+                    "key": "x-signature",
+                    "value": ""
+                  },
+                  {
+                    "key": "content-type",
+                    "value": "application/json"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"amount\": \"1500\",\n  \"fiat\": \"BWP\",\n  \"token\": \"USDC\",\n  \"country\": \"BW\",\n  \"type\": \"gift\",\n  \"reference\": \"{{$guid}}\",\n  \"purpose\": \"{{$randomBs}}\",\n  \"validUntil\": {{valid_until}}\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw": "{{sandbox_url}}/api/merchant/payments",
+                  "host": [
+                    "{{sandbox_url}}"
+                  ],
+                  "path": [
+                    "api",
+                    "merchant",
+                    "payments"
+                  ]
+                }
+              },
+              "status": "Created",
+              "code": 201,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json; charset=utf-8"
+                }
+              ],
+              "cookie": [],
+              "body": "{\n  \"data\": {\n    \"id\": \"5d0c7e2a-8b14-4f6e-9a3c-1e2f3a4b5c6d\",\n    \"validUntil\": \"2026-12-20T12:00:00.000Z\",\n    \"redirectUrl\": \"https://app.blinx.example/payment/sage-wren-29803\",\n    \"code\": \"sage-wren-29803\",\n    \"preview\": true\n  }\n}"
+            }
+          ]
         },
         {
           "name": "get payments",
@@ -100,7 +230,7 @@
                 "payments"
               ]
             },
-            "description": "List the tenant's payments. Optional ?senderId=<recipient id> narrows to one payer. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
+            "description": "List the tenant's payments. Optional ?senderId=<recipient id> narrows to one payer. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent. In the sandbox each record ends with `preview` (true for a preview record, false otherwise), after `failureCode`; production omits it."
           },
           "response": []
         },
@@ -143,7 +273,7 @@
                 }
               ]
             },
-            "description": "Same list as CSV (attachment payments.csv). `failureCode` is always the last column."
+            "description": "Same list as CSV (attachment payments.csv). `failureCode` is the last column in production; in the sandbox a last `preview` column follows it (production omits it)."
           },
           "response": []
         },
@@ -181,7 +311,7 @@
                 "{{payment_id}}"
               ]
             },
-            "description": "One payment of the tenant. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
+            "description": "One payment of the tenant. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent. In the sandbox each record ends with `preview` (true for a preview record, false otherwise), after `failureCode`; production omits it."
           },
           "response": []
         },
@@ -540,7 +670,7 @@
                 "receive"
               ]
             },
-            "description": "Create a receive (KYB + KYC required). amountIn / amountOut / rate come from the quote request; settles in USDC to the vault address (currencyOut ignored). source = {accountName, accountIdentifier, networkId}. Returns {data: {id, bankInfo?}} — bankInfo only for a bank collection. The post-response script stores {{receive_id}}."
+            "description": "Create a receive. In production the tenant must have passed KYB and KYC (403 otherwise); the sandbox does not require them. amountIn / amountOut / rate come from the quote request; settles in USDC to the vault address (currencyOut ignored). source = {accountName, accountIdentifier, networkId}. Returns {data: {id, bankInfo?}} — bankInfo only for a bank collection. The post-response script stores {{receive_id}}. For a sandbox tenant in preview the receive is checked and stored but no provider order is created: the answer is 201 {data: {id}} with no bankInfo, nothing is collected and no webhook is sent."
           },
           "response": []
         },
@@ -561,7 +691,7 @@
                 "{{receive_id}}"
               ]
             },
-            "description": "One receive of the tenant (type topup), in any status. 404 for any other id. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
+            "description": "One receive of the tenant (type topup), in any status. 404 for any other id. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent. In the sandbox each record ends with `preview` (true for a preview record, false otherwise), after `failureCode`; production omits it."
           },
           "response": []
         },
@@ -842,7 +972,7 @@
                 "send"
               ]
             },
-            "description": "Creates the send (KYB + KYC required). amountIn / amountOut / rate come from a quote request; amountIn must not exceed your balance (402 PAY_402_INSUFFICIENT_FUNDS otherwise). destination = {accountName, accountIdentifier, networkId}. Optional pricedIn: \"usd\" (exactly amountIn leaves your vault) or \"fiat\" (the receiver gets exactly amountOut); without it, a send that echoes your quote keeps the amount the quote fixed, otherwise fiat. A payout outside the channel's limits is 400 PAY_AMOUNT_OUT_OF_RANGE. Returns {data: {id, reference, status}}; the script saves send_id."
+            "description": "Creates the send. In production the tenant must have passed KYB and KYC (403 otherwise); the sandbox does not require them. amountIn / amountOut / rate come from a quote request; amountIn must not exceed your balance (402 PAY_402_INSUFFICIENT_FUNDS otherwise). destination = {accountName, accountIdentifier, networkId}. Optional pricedIn: \"usd\" (exactly amountIn leaves your vault) or \"fiat\" (the receiver gets exactly amountOut); without it, a send that echoes your quote keeps the amount the quote fixed, otherwise fiat. A payout outside the channel's limits is 400 PAY_AMOUNT_OUT_OF_RANGE. Returns {data: {id, reference, status}}; the script saves send_id. For a sandbox tenant in preview the send is still validated, quoted and checked against the payout limits and the reference rule, but the balance is not checked and nothing is paid out: it is stored with status created and answers 201 {data: {id, reference, status: \"created\"}}, and no webhook is sent."
           },
           "response": []
         },
@@ -863,7 +993,7 @@
                 "{{send_id}}"
               ]
             },
-            "description": "The send, in any status: amounts, receiver (payerName), reference, timestamps. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent."
+            "description": "The send, in any status: amounts, receiver (payerName), reference, timestamps. On failed, rejected, expired or cancelled the record carries a fixed `failure` message and a `failureCode`, one of: expired_not_opened, expired_not_confirmed, payer_declined, merchant_cancelled, provider_expired, provider_error, declined_by_provider, refund_failed, payout_below_requested, provider_unavailable, invalid_account, compliance_rejected (new codes may be added; treat an unknown one as generic). On any other status `failure` is null and `failureCode` is absent. In the sandbox each record ends with `preview` (true for a preview record, false otherwise), after `failureCode`; production omits it."
           },
           "response": []
         },
@@ -926,7 +1056,7 @@
                 "search"
               ]
             },
-            "description": "Every transfer of the tenant (payments, receives, sends, vault transfers), most recently created first. No KYB/KYC needed. Body filters are all optional; ?size (1-50, default 50) and ?offset page the result. Returns {data: [...], pagination: {size, next, total}}."
+            "description": "Every transfer of the tenant (payments, receives, sends, vault transfers), most recently created first. No KYB/KYC needed. Body filters are all optional; ?size (1-50, default 50) and ?offset page the result. Returns {data: [...], pagination: {size, next, total}}. In the sandbox each record ends with `preview` (true for a preview record, false otherwise), after `failureCode`; production omits it."
           },
           "response": []
         },

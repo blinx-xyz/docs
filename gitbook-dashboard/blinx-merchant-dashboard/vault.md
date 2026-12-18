@@ -23,6 +23,8 @@ Each asset is a card:
 
 **Transfer from vault** (and an asset's **Transfer**) opens a dialog to move funds to an external address; **New asset** opens a dialog to add an asset on a supported network.
 
+> **Sandbox tenant in preview.** A preview tenant has no vault until Blinx promotes it to live. The vault reads answer their empty state (no assets, no deposit instructions, no deposits, no vault transfers), never an error, and a transfer from the vault is refused `409 TEN_409_PREVIEW`. See [Preview and live tenants](../README.md#preview-and-live-tenants-sandbox).
+
 ### Vault transfers
 
 A table of vault-transfer history:

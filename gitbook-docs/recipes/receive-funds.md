@@ -56,7 +56,7 @@ All endpoints are under `/api/merchant` and require the standard apiKey + apiSec
 
 #### Before you start
 
-* Your tenant has passed **KYB and KYC** — `POST /receive` answers `403 GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` otherwise.
+* In production, your tenant has passed **KYB and KYC** — `POST /receive` answers `403 GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` otherwise. The sandbox does not require them.
 
 #### Signing requests
 
@@ -191,6 +191,8 @@ const receive = await blinx('POST', '/api/merchant/receive', {
 // momo → { id: '0d1f7a52-…' }
 ```
 
+A sandbox tenant in **preview** gets its receive checked and stored the same way, but no collection is opened: the `201` is `{ "data": { "id": "…" } }` with no `bankInfo`, nothing is collected and no webhook follows. See [Set up the sandbox](../set-up-the-sandbox.md) for preview and live tenants.
+
 ```bash
 curl -X POST "$BLINX_BASE_URL/api/merchant/receive" \
   -H 'Content-Type: application/json' \
@@ -263,7 +265,7 @@ curl "$BLINX_BASE_URL/api/merchant/receive/c83ab522-94a2-483a-9927-b8c393a38782/
 # → { "data": { "status": "processing" } }
 ```
 
-`GET /api/merchant/receive/{id}` returns the full receive (`type: "topup"`, amounts, `payerName`, `reference`, timestamps). An id that is not a receive of your tenant → `404 PAY_404_NOT_FOUND`. Receives also appear in `GET /api/merchant/payments`.
+`GET /api/merchant/receive/{id}` returns the full receive (`type: "topup"`, amounts, `payerName`, `reference`, timestamps). An id that is not a receive of your tenant → `404 PAY_404_NOT_FOUND`. Receives also appear in `GET /api/merchant/payments`. In the sandbox every receive read carries `preview` as its last field, after `failureCode` (`true` for a preview receive, `false` otherwise); production returns no `preview`.
 
 **…or get the status pushed (webhook)**
 
@@ -285,7 +287,7 @@ Each delivery is signed with your **apiSecret** and carries an `eventId`. Verify
 | 400    | `PAY_400_INVALID_REQUEST`      | A bad field (every one listed in `errors`): amounts, `source`, unknown `networkId`, a mobile number on a bank network |
 | 400    | `PAY_AMOUNT_OUT_OF_RANGE`      | No provider serves the amount (bounds in the message)                                  |
 | 400    | `PAY_COUNTRY_NOT_SUPPORTED`    | Unknown country on the networks list                                                   |
-| 403    | `GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` | The tenant has not passed KYB / KYC                                 |
+| 403    | `GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` | Production only: the tenant has not passed KYB / KYC (the sandbox does not require them) |
 | 404    | `PAY_404_NOT_FOUND`            | The id is not a receive of your tenant                                                 |
 | 409    | `DB_409_DUPLICATE_ENTRY`       | `reference` already used by a live or settled transfer                                 |
 | 409    | `PAY_409_NO_SETTLEMENT_ASSET`  | Your vault has no active address to settle to                                          |

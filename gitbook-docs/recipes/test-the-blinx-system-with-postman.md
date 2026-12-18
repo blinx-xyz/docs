@@ -6,6 +6,10 @@ The full request/response contract is in the latest OpenAPI spec: [blinx-api.yam
 
 You can download the Blinx API Postman collection [here](../.gitbook/assets/Blinx-API.postman_collection.json).
 
+{% hint style="warning" %}
+The payment walkthrough needs a **live** tenant. A sandbox tenant still in preview gets a payment whose payer link is not payable (the payer page finds no payment); the collection's script still stores the payment id in `payment_id`. See [Set up the sandbox](../set-up-the-sandbox.md) for preview and live tenants.
+{% endhint %}
+
 ## Setting up
 
 In order to use the postman, you need to add some variables in the collection variables:
