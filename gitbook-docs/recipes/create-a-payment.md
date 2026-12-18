@@ -11,8 +11,8 @@ A practical guide to creating a **payment**, handing it off to the payer, and le
 #### Concepts
 
 * **Payment** — a request for a payer to pay you. You create it in the local **`fiat`** currency the payer pays; you (the merchant) are settled in the **`token`** you choose. Price it with **either** `amount` — the decimal amount in that `fiat` currency — **or** `amountUsd` — the USD you want to receive, from which the quote solves the fiat the payer pays (fees included).
-* **`redirectUrl`** — the hosted URL returned on create. The payer completes the payment there; your integration's only job is to get the payer to it. Its last path segment is the payment **`code`** (see below), not the payment `id`.
-* **`code`** — a short, human-readable payer code (format `word-word-####C`, e.g. `foam-bark-95162`) returned alongside `id` on create. It is what appears in `redirectUrl`; the internal payment `id` never leaks into the payer link.
+* **`redirectUrl`** — the hosted URL returned on create. The payer completes the payment there; your integration's only job is to get the payer to it. Its last path segment is the payment **`code`** (see below), not the payment `id`. For a sandbox tenant in preview it looks real but leads nowhere: the payer page finds no payment.
+* **`code`** — a short, human-readable payer code (format `word-word-####C`, e.g. `foam-bark-95162`) returned alongside `id` on create. It is what appears in `redirectUrl`; the internal payment `id` never leaks into the payer link. For a sandbox tenant in preview it is never stored, so it finds no payment.
 * **Corridor** — the `(country, fiat)` pair. It decides which amount limits apply and whether the payment can be created at all. Currencies shared across countries (XOF, XAF) are bounded **per country**, so pass `country` to disambiguate; it falls back to `fiat` when omitted.
 * **`items`** — optional line items (what the payer is buying), shown to the payer on the hosted page. See Line items.
 * **Quote** — the price of converting the payer's `fiat` into your `token`, and the choice of payout **provider** that will execute it. See How quotes work.
@@ -202,6 +202,19 @@ The body is a `PaymentRequest`:
     "id": "a0cf3e84-be3f-468c-84a8-45dd62ada6ee" } }
 ```
 
+A sandbox tenant in **preview** gets its payment checked, quoted and stored the same way, but nothing reaches a payer and no webhook follows. The `201` carries a payer link and code that look real, but the payer page finds no payment:
+
+```json
+{ "data": {
+    "id": "5d0c7e2a-8b14-4f6e-9a3c-1e2f3a4b5c6d",
+    "validUntil": "2026-12-20T12:00:00.000Z",
+    "redirectUrl": "https://app.blinx.example/payment/sage-wren-29803",
+    "code": "sage-wren-29803",
+    "preview": true } }
+```
+
+A live tenant's answer has no `preview` key. See [Set up the sandbox](../set-up-the-sandbox.md) for preview and live tenants.
+
 * **Give the payer the `redirectUrl`.** They complete the payment there; the payment starts at status `created`. The URL's last path segment is the payer `code`, not the `id`.
 * **Capture the `id`** returned alongside `redirectUrl` and `code` — it's the payment id you poll with in step 3. `validUntil` is when the payment expires.
 * A request that fails validation → `400 PAY_INVALID_QUOTE_REQUEST`, with an `errors` **array** of `{ field, value, message }` entries (every failing field reported at once): a non-positive `amount`, a `fiat` that does not match `country`, an unsupported `token`, an invalid `type`/`validUntil`, a missing/unsafe `reference`/`purpose`, or malformed `items`.
@@ -287,7 +300,7 @@ On `failed`, `rejected`, `expired` and `cancelled`, `failureCode` says why and `
 | `invalid_account` | The account details are invalid |
 | `compliance_rejected` | The transaction was refused by compliance checks |
 
-* `failureCode` is the last key of the payment, and the last column of the CSV export, so the existing columns keep their positions.
+* In production `failureCode` ends the payment and is the last column of the CSV export, so the existing columns keep their positions. In the sandbox `preview` follows it (`true` for a preview record, `false` otherwise); production returns no `preview`.
 * Payments, receives and sends read through the merchant API and the `PAYMENT_UPDATE` webhook carry it alike.
 * Payments that failed before `failureCode` was introduced get a code derived from their stored state.
 * New codes may be added: treat an unknown code as a generic failure.
@@ -312,6 +325,8 @@ Rows have the same flat shape as the single-payment read. The list also includes
 id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut,fees,country,paymentType,payerName,tenant,seller,items,createdAt,cancelledAt,updatedAt,failureCode
 ```
 
+In the sandbox the CSV adds a last `preview` column after `failureCode`; production has no `preview` column.
+
 #### Errors
 
 | Status / code                                                 | When                                                                                                                                                                                                                                                                                                                                                                |
@@ -326,7 +341,7 @@ id,reference,purpose,status,type,failure,amount,currencyIn,amountUsd,currencyOut
 | `409 DB_409_DUPLICATE_ENTRY`                                  | `reference` already belongs to a live or settled payment                                                                                                                                                                                                                                                                                                            |
 | `401 AUTH_401_INVALID_SIGNATURE` / `AUTH_401_INVALID_API_KEY` | Bad/missing signature, key, or stale timestamp (see the Content-Type note above)                                                                                                                                                                                                                                                                                    |
 | `403 PAY_UNAUTHORIZED_ACCESS`                                 | Tenant valid but has no merchant user                                                                                                                                                                                                                                                                                                                               |
-| `403 GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED`         | Create: your tenant has not passed KYB / KYC; nothing is created. Payer confirm: your tenant has no approved KYB; nothing is created and the payment stays confirmable once the KYB is approved |
+| `403 GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED`         | Production only (the sandbox does not require KYB or KYC). Create: your tenant has not passed KYB / KYC; nothing is created. Payer confirm: your tenant has no approved KYB; nothing is created and the payment stays confirmable once the KYB is approved |
 | `404 PAY_404_NOT_FOUND`                                       | Payment unknown, or not owned by the caller's tenant — existence is not disclosed                                                                                                                                                                                                                                                                                   |
 
 #### Notes

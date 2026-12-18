@@ -56,7 +56,7 @@ All endpoints are under `/api/merchant` and require the standard apiKey + apiSec
 
 #### Before you start
 
-* Your tenant has passed **KYB and KYC** — `POST /send` answers `403 GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` otherwise.
+* In production, your tenant has passed **KYB and KYC** — `POST /send` answers `403 GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` otherwise. The sandbox does not require them.
 * Your vault holds enough **USDC** for the send — fund it first, e.g. with a [receive](receive-funds.md).
 
 #### Signing requests
@@ -235,6 +235,7 @@ The body is a `SendRequest`:
 * A payout outside the destination channel's limits → `400 PAY_AMOUNT_OUT_OF_RANGE`, with an error naming the limits (e.g. `amountOut must be between 2,500 and 30,000,000 NGN`). Nothing is created.
 * Every invalid field is reported at once: `400 PAY_400_INVALID_REQUEST` with an `errors` array (e.g. `destination.networkId`, `currencyIn`).
 * **Keep the `id`** — you check the send with it in step 7.
+* A sandbox tenant in **preview** gets its send validated, quoted and checked against the payout limits and the `reference` rule (the `400` and `409` answers above), but its balance is not checked and nothing is paid out: the `201` is `{ "data": { "id": "…", "reference": "…", "status": "created" } }`, the send stays `created`, and no webhook follows. See [Set up the sandbox](../set-up-the-sandbox.md) for preview and live tenants.
 
 **6. The provider pays the receiver**
 
@@ -277,7 +278,7 @@ curl "$BLINX_BASE_URL/api/merchant/send/628f5d94-47d8-4538-9049-ca1107ddef85/sta
     "createdAt": "2026-11-01T16:32:27.263Z", "updatedAt": "2026-11-01T16:32:38.199Z" } }
 ```
 
-`amount` is what the receiver gets (`currencyOut`); `amountUsd` is what left your vault. An id that is not a send of your tenant → `404 PAY_404_NOT_FOUND`.
+`amount` is what the receiver gets (`currencyOut`); `amountUsd` is what left your vault. An id that is not a send of your tenant → `404 PAY_404_NOT_FOUND`. In the sandbox every send read carries `preview` as its last field, after `failureCode` (`true` for a preview send, `false` otherwise); production returns no `preview`.
 
 **…or get the status pushed (webhook)**
 
@@ -290,7 +291,7 @@ Register a webhook once for `PAYMENT_UPDATE`: every status change of your paymen
 | 400    | `PAY_400_INVALID_REQUEST`           | A bad field (every one listed in `errors`): amounts, `currencyIn`/`currencyOut`, `destination`, unknown `networkId`, a mobile number on a bank network |
 | 400    | `PAY_AMOUNT_OUT_OF_RANGE`           | No provider serves the amount (bounds in the message)                                  |
 | 402    | `PAY_402_INSUFFICIENT_FUNDS`        | `amountIn` exceeds your vault balance                                                  |
-| 403    | `GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` | The tenant has not passed KYB / KYC                                      |
+| 403    | `GATE_403_KYB_REQUIRED` / `GATE_403_KYC_REQUIRED` | Production only: the tenant has not passed KYB / KYC (the sandbox does not require them) |
 | 404    | `PAY_VAULT_NOT_FOUND`               | Your tenant has no vault address                                                       |
 | 404    | `PAY_404_NOT_FOUND`                 | The id is not a send of your tenant                                                    |
 | 409    | `DB_409_DUPLICATE_ENTRY`            | `reference` already used by a live or settled transfer                                 |

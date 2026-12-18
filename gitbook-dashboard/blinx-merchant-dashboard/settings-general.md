@@ -26,7 +26,7 @@ A checklist of what your tenant needs to operate, each ticked when met:
 * **Default settlement asset** set
 * **Webhook endpoint configured**
 
-> KYB means Know Your Business. Collecting and paying out need an approved KYB **and** at least one KYC-approved user — until both are met, the money-moving actions across the dashboard are disabled.
+> KYB means Know Your Business. In production, collecting and paying out need an approved KYB **and** at least one KYC-approved user — until both are met, the money-moving actions across the dashboard are disabled. The sandbox service does not require them.
 
 ### Access and sensitive operations
 

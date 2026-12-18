@@ -65,6 +65,7 @@ Blinx issues an **API key** and an **API secret** with your tenant. You get them
 
 * **At provisioning** — Blinx hands you the pair when the tenant is created. Copy it there; there is no page that displays it again afterwards.
 * **Any time after that** — on the Tenant Dashboard's **API credentials** section, click **Rotate secret**. The dialog shows the key and the newly generated secret together, with a **Download CSV** option. You must confirm you've copied each value before it can be dismissed.
+* **A tenant you opened yourself by signing up** has no API key yet. The first time you click **Rotate secret**, it issues the API key and the secret together, shown once in the same dialog.
 
 | Credential     | What it is                                              | Where it goes                                              |
 | -------------- | ------------------------------------------------------- | ---------------------------------------------------------- |
@@ -128,11 +129,27 @@ Prefer Postman? The ready-made `Blinx Merchant API` collection has a pre-request
 
 ***
 
+#### Preview and live tenants
+
+A tenant created in the sandbox starts in **preview**. In preview every call is accepted, checked and quoted as usual, but nothing is executed and no webhook is sent:
+
+* **Payments** are stored with a payer link that is not payable: the create answers with a `redirectUrl` and `code` that look real and `preview: true`, but the payer page finds no payment, and nothing reaches a payer.
+* **Receives** are stored with no bank details: the create answers `{id}` with no `bankInfo`, and nothing is collected.
+* **Sends** are stored with status `created` and stay there: nothing is paid out, and your balance is not checked.
+
+In the sandbox every payment, receive and send record carries `preview` as its last field, after `failureCode` (`true` for a preview record, `false` otherwise), and the CSV export has a last `preview` column.
+
+When Blinx promotes your tenant to **live**, its preview records are deleted, and from then on everything runs as described in Sandbox behaviour below. A preview tenant with no activity for 30 days is removed; its wallet can then sign up again.
+
+The sandbox does not require KYB or KYC. Production does, has no preview tenants and returns no `preview` field.
+
+***
+
 #### Sandbox behaviour
 
 * **Payout test numbers** — on the hosted payment page, account identifier `1111111111` drives the sandbox to a **settled** payment; `0000000000` drives it to **failed**.
 * **Simulated payouts** — swaps, exchange orders, and payouts advance through canned status sequences rather than real provider calls.
-* **Hosted payment page** — every created payment returns a `redirectUrl` on the sandbox domain; the payer completes the payment there.
+* **Hosted payment page** — every payment created by a live tenant returns a `redirectUrl` on the sandbox domain; the payer completes the payment there. A preview tenant's payment has none (see Preview and live tenants).
 
 Full end-to-end walkthrough: Test the Blinx system with Postman.
 
@@ -148,6 +165,7 @@ Full end-to-end walkthrough: Test the Blinx system with Postman.
 | `503` from `/healthcheck`                            | Sandbox is up but not ready (database unreachable) — retry                                                |
 | Connection refused / DNS error                       | Wrong host — the sandbox base URL is `https://sandbox.api.blinx.xyz`                                      |
 | Old secret stopped working after a colleague rotated | Expected — rotation invalidates the previous secret immediately; re-copy the pair from the dialog         |
+| A payment's link opens a "not found" payer page      | Your tenant is in preview (the answer has `preview: true`) — see Preview and live tenants; Blinx promotes it to live |
 
 ***
 
